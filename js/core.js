@@ -17,18 +17,21 @@ var isFirefox = typeof InstallTrigger !== 'undefined';
 // ==========================================
 function formatMediaUrl(file) {
     if (!file) return "";
-    if (file.startsWith("data:") || file.startsWith("blob:") || file.startsWith("http://") || file.startsWith("https://") || file.startsWith("/") || file.startsWith("imagens/")) {
+    if (file.startsWith("data:") || file.startsWith("blob:") || file.startsWith("http://") || file.startsWith("https://") || file.startsWith("/")) {
         return file;
     }
-    return "imagens/" + file;
+    if (file.startsWith("imagens/")) {
+        var relName = file.substring("imagens/".length);
+        try { relName = decodeURIComponent(relName); } catch (e) {}
+        return "imagens/" + encodeURIComponent(relName);
+    }
+    return "imagens/" + encodeURIComponent(file);
 }
 window.formatMediaUrl = formatMediaUrl;
 
 function setTelaPadraoHtml(tipo) {
     if (tipo === 1) {
         telaPadrao = ">\n<h1>MARANATA</h1>\n<h3>O Senhor Jesus vem!</h3>\n</section>\n";
-    } else if (tipo === 2) {
-        telaPadrao = " data-state=\"show_backlay1\">\n<style>\n.show_backlay1 header.backlay1-pt-br .backlay_1-pt-br{display: block}\n</style>\n<h1>Santa Ceia</h1><br>\n</section>\n";
     } else {
         telaPadrao = ">\n</section>\n";
     }
@@ -41,16 +44,22 @@ function defaultConfigurations() {
         stored = localStorage.getItem("settings") || localStorage.getItem("configuracoes");
     } catch(e){}
 
+    var BUILTIN_IMAGES = [
+        { file: "fundo.jpg", name: "Padrão Azul", media_type: "image" },
+        { file: "campo-uva.jpg", name: "Campo de Uva", media_type: "image" },
+        { file: "madeira_bg.jpg", name: "Bíblia Madeira", media_type: "image" },
+        { file: "bem vindo.jpg", name: "Bem Vindo", media_type: "image" },
+        { file: "final.jpg", name: "Final", media_type: "image" },
+        { file: "promoção de classes.jpg", name: "Promoção de Classes", media_type: "image" },
+        { file: "ceia 1.jpeg", name: "Ceia 1", media_type: "image" },
+        { file: "ceia 2.jpeg", name: "Ceia 2", media_type: "image" }
+    ];
+
     if (!stored) {
         configuracoes = {
-            images: [
-                { file: "fundo.jpg", name: "Padrão Azul", media_type: "image" },
-                { file: "campo-uva.jpg", name: "Santa Ceia", media_type: "image" },
-                { file: "madeira_bg.jpg", name: "Bíblia Madeira", media_type: "image" }
-            ],
+            images: BUILTIN_IMAGES.map(function(im) { return Object.assign({}, im); }),
             themes: [
-                { id: 1, name: "Padrão Azul", file: "icm" },
-                { id: 2, name: "Santa Ceia", file: "ceia" }
+                { id: 1, name: "Padrão", file: "icm" }
             ],
             active_theme: 1,
             backgrounds: [
@@ -75,16 +84,28 @@ function defaultConfigurations() {
 
     if (!configuracoes.themes || !Array.isArray(configuracoes.themes) || configuracoes.themes.length === 0) {
         configuracoes.themes = [
-            { id: 1, name: "Padrão Azul", file: "icm" },
-            { id: 2, name: "Santa Ceia", file: "ceia" }
+            { id: 1, name: "Padrão", file: "icm" }
         ];
+    } else {
+        configuracoes.themes = configuracoes.themes.filter(function(t) {
+            return t && (t.isCustom || (String(t.id) !== '2' && t.file !== 'ceia'));
+        });
+        if (configuracoes.themes.length === 0) {
+            configuracoes.themes = [{ id: 1, name: "Padrão", file: "icm" }];
+        } else if (!configuracoes.themes[0].isCustom && String(configuracoes.themes[0].id) === '1') {
+            configuracoes.themes[0].name = "Padrão";
+            configuracoes.themes[0].file = "icm";
+        }
     }
     if (!configuracoes.images || !Array.isArray(configuracoes.images) || configuracoes.images.length === 0) {
-        configuracoes.images = [
-            { file: "fundo.jpg", name: "Padrão Azul", media_type: "image" },
-            { file: "campo-uva.jpg", name: "Santa Ceia", media_type: "image" },
-            { file: "madeira_bg.jpg", name: "Bíblia Madeira", media_type: "image" }
-        ];
+        configuracoes.images = BUILTIN_IMAGES.map(function(im) { return Object.assign({}, im); });
+    } else {
+        var existingFiles = new Set(configuracoes.images.map(function(im) { return String((im && im.file) || '').toLowerCase(); }));
+        BUILTIN_IMAGES.forEach(function(bi) {
+            if (!existingFiles.has(bi.file.toLowerCase())) {
+                configuracoes.images.push(Object.assign({}, bi));
+            }
+        });
     }
     if (!configuracoes.backgrounds || !Array.isArray(configuracoes.backgrounds) || configuracoes.backgrounds.length === 0) {
         configuracoes.backgrounds = [
@@ -94,17 +115,15 @@ function defaultConfigurations() {
         ];
     }
     if (configuracoes.fontSize === undefined) configuracoes.fontSize = 2;
-    if (configuracoes.telaPadraoTexto === undefined) configuracoes.telaPadraoTexto = 1;
-    if (configuracoes.active_theme === undefined) configuracoes.active_theme = 1;
+    if (configuracoes.telaPadraoTexto === undefined || configuracoes.telaPadraoTexto === 2) {
+        configuracoes.telaPadraoTexto = 1;
+    }
+    if (configuracoes.active_theme === undefined || String(configuracoes.active_theme) === '2') {
+        configuracoes.active_theme = 1;
+    }
 
-    // Popula select de temas
-    var selectTheme = $("#selectTheme");
-    selectTheme.empty();
-    configuracoes.themes.forEach(function (theme) {
-        var option = new Option(theme.name, theme.id);
-        selectTheme.append($(option));
-    });
-    selectTheme.val(configuracoes.active_theme);
+    // Popula select de temas (Temas Padrão + Temas Salvos pelo usuário)
+    popularSelectTemas();
 
     // Fonte
     $('#fontSizeRange').val(configuracoes.fontSize);
@@ -120,21 +139,104 @@ function defaultConfigurations() {
     // Tela Padrão
     if (configuracoes.telaPadraoTexto === 1) {
         $("#activeTextStandartScr").prop('checked', true);
-        $("#activeTextStandartScr2").prop('checked', false);
         setTelaPadraoHtml(1);
-    } else if (configuracoes.telaPadraoTexto === 2) {
-        $("#activeTextStandartScr").prop('checked', false);
-        $("#activeTextStandartScr2").prop('checked', true);
-        setTelaPadraoHtml(2);
     } else {
         $("#activeTextStandartScr").prop('checked', false);
-        $("#activeTextStandartScr2").prop('checked', false);
         setTelaPadraoHtml(0);
     }
 
     if (typeof generateLiveList === 'function') generateLiveList();
 }
 window.defaultConfigurations = defaultConfigurations;
+
+function salvarConfiguracoesPersistentes() {
+    try {
+        localStorage.setItem('settings', JSON.stringify(configuracoes));
+        localStorage.setItem('configuracoes', JSON.stringify(configuracoes));
+    } catch (e) {
+        console.warn("Aviso ao salvar configurações no localStorage:", e);
+    }
+    try {
+        if (typeof MediaDB !== 'undefined' && MediaDB && typeof MediaDB.save === 'function') {
+            var customList = (configuracoes.themes || []).filter(function(t) { return t && t.isCustom; });
+            MediaDB.init().then(function() {
+                MediaDB.save('app_custom_themes', customList);
+            });
+        }
+    } catch (e) {}
+}
+
+function clonarBackgrounds(bgs) {
+    return (bgs || []).map(function(b) {
+        return {
+            id: b.id,
+            type: parseInt(b.type, 10) === 2 ? 2 : 1,
+            color: b.color || '#000000',
+            image_file: b.image_file || (b.id === 3 ? 'madeira_bg.jpg' : 'fundo.jpg'),
+            media_type: b.media_type || 'image'
+        };
+    });
+}
+
+function obterTemaPorId(themeId) {
+    var list = configuracoes.themes || [];
+    for (var i = 0; i < list.length; i++) {
+        if (String(list[i].id) === String(themeId)) return list[i];
+    }
+    return null;
+}
+
+function atualizarInfoTemaSelecionado() {
+    var theme = obterTemaPorId(configuracoes.active_theme);
+    var isCustom = !!(theme && theme.isCustom);
+    $('#btnDeleteCustomTheme').toggle(isCustom);
+    $('#btnUpdateCustomTheme').toggle(isCustom);
+
+    var infoEl = $('#themeSummaryInfo');
+    if (!infoEl.length) return;
+    if (isCustom && Array.isArray(theme.backgrounds)) {
+        var labels = { 1: 'Padrão', 2: 'Louvor', 3: 'Bíblia' };
+        var parts = theme.backgrounds.map(function(b) {
+            var nm = labels[b.id] || ('Fundo ' + b.id);
+            return nm + ': ' + (parseInt(b.type, 10) === 2 ? ('Cor ' + (b.color || '#000000')) : 'Imagem/Vídeo');
+        });
+        infoEl.text('Tema personalizado • ' + parts.join(' | '));
+    } else if (theme) {
+        infoEl.text('Tema padrão do sistema (' + theme.name + '). Você pode personalizar as cores/imagens na aba Fundo e salvar como novo tema.');
+    } else {
+        infoEl.text('');
+    }
+}
+
+function popularSelectTemas() {
+    var selectTheme = $("#selectTheme");
+    if (!selectTheme.length) return;
+    selectTheme.empty();
+    var allThemes = configuracoes.themes || [];
+    var builtins = allThemes.filter(function(t) { return t && !t.isCustom; });
+    var customs = allThemes.filter(function(t) { return t && t.isCustom; });
+
+    if (customs.length > 0) {
+        var grpDef = $('<optgroup label="Temas Padrão"></optgroup>');
+        builtins.forEach(function(theme) { grpDef.append(new Option(theme.name, theme.id)); });
+        selectTheme.append(grpDef);
+
+        var grpUsr = $('<optgroup label="Meus Temas Salvos"></optgroup>');
+        customs.forEach(function(theme) { grpUsr.append(new Option('★ ' + theme.name, theme.id)); });
+        selectTheme.append(grpUsr);
+    } else {
+        builtins.forEach(function(theme) { selectTheme.append(new Option(theme.name, theme.id)); });
+    }
+
+    if (obterTemaPorId(configuracoes.active_theme)) {
+        selectTheme.val(String(configuracoes.active_theme));
+    } else if (allThemes.length > 0) {
+        configuracoes.active_theme = allThemes[0].id;
+        selectTheme.val(String(configuracoes.active_theme));
+    }
+    atualizarInfoTemaSelecionado();
+}
+window.popularSelectTemas = popularSelectTemas;
 
 function getBackground(id) {
     var oldbg = { id: id, type: 1, color: "#000000", image_file: (id === 3 ? "madeira_bg.jpg" : "fundo.jpg"), media_type: "image" };
@@ -222,12 +324,12 @@ function reloadListOfImages() {
             itemHtml = '<div class="bg-item" data-index="' + index + '" data-media-type="video" style="position:relative; width:150px; height:85px; display:inline-block; margin:6px; cursor:pointer; border:2px solid #555; border-radius:4px; overflow:hidden;">' +
                        '<video src="' + bgUrl + '" muted style="width:100%; height:100%; object-fit:cover;"></video>' +
                        '<span class="badge badge-info" style="position:absolute; bottom:4px; left:4px; font-size:0.7rem;"><i class="fas fa-video"></i> Vídeo</span>' +
-                       (index >= 3 ? '<button type="button" class="btn btn-sm btn-danger bg-del-btn" data-index="' + index + '" style="position:absolute; top:2px; right:2px; padding:0 4px; line-height:1;" title="Excluir"><i class="fas fa-times"></i></button>' : '') +
+                       (index >= 8 ? '<button type="button" class="btn btn-sm btn-danger bg-del-btn" data-index="' + index + '" style="position:absolute; top:2px; right:2px; padding:0 4px; line-height:1;" title="Excluir"><i class="fas fa-times"></i></button>' : '') +
                        '</div>';
         } else {
             itemHtml = '<div class="bg-item" style="position:relative; width:150px; height:85px; display:inline-block; margin:6px; cursor:pointer; border:2px solid #555; border-radius:4px; overflow:hidden; background-image:url(\'' + bgUrl + '\'); background-size:cover; background-position:center;" data-index="' + index + '" data-media-type="image">' +
-                       '<span class="badge badge-dark" style="position:absolute; bottom:4px; left:4px; font-size:0.7rem;"><i class="fas fa-image"></i> Foto</span>' +
-                       (index >= 3 ? '<button type="button" class="btn btn-sm btn-danger bg-del-btn" data-index="' + index + '" style="position:absolute; top:2px; right:2px; padding:0 4px; line-height:1;" title="Excluir"><i class="fas fa-times"></i></button>' : '') +
+                       '<span class="badge badge-dark" style="position:absolute; bottom:4px; left:4px; font-size:0.7rem;"><i class="fas fa-image"></i> ' + $('<div>').text(imagem.name || 'Foto').html() + '</span>' +
+                       (index >= 8 ? '<button type="button" class="btn btn-sm btn-danger bg-del-btn" data-index="' + index + '" style="position:absolute; top:2px; right:2px; padding:0 4px; line-height:1;" title="Excluir"><i class="fas fa-times"></i></button>' : '') +
                        '</div>';
         }
         $('#images').append(itemHtml);
@@ -268,13 +370,32 @@ function reloadListOfImages() {
 window.reloadListOfImages = reloadListOfImages;
 
 function changeTheme() {
-    if (!configuracoes.themes) return;
-    configuracoes.themes.forEach(function (theme) {
-        if (theme.id == configuracoes.active_theme) {
-            broadcastCommand('CHANGE_THEME', theme.file);
-            generateLiveList(); 
+    var theme = obterTemaPorId(configuracoes.active_theme);
+    if (!theme) return;
+    var cssFile = theme.baseFile || theme.file || 'icm';
+    broadcastCommand('CHANGE_THEME', cssFile);
+
+    if (theme.isCustom && Array.isArray(theme.backgrounds) && theme.backgrounds.length > 0) {
+        configuracoes.backgrounds = clonarBackgrounds(theme.backgrounds);
+        configuracoes.backgrounds.forEach(function(bg) {
+            atualizarVisualFundoConfig(bg);
+        });
+        if (theme.fontSize !== undefined && !isNaN(parseFloat(theme.fontSize))) {
+            configuracoes.fontSize = parseFloat(theme.fontSize);
+            $('#fontSizeRange').val(configuracoes.fontSize);
+            $('#currentFontSize').text(configuracoes.fontSize);
+            if (typeof atualizaFontSizeText === 'function') atualizaFontSizeText();
+            changeFontSize();
         }
-    }); 
+        if (theme.telaPadraoTexto !== undefined) {
+            configuracoes.telaPadraoTexto = theme.telaPadraoTexto ? 1 : 0;
+            $("#activeTextStandartScr").prop('checked', configuracoes.telaPadraoTexto === 1);
+            setTelaPadraoHtml(configuracoes.telaPadraoTexto);
+        }
+    }
+
+    if (typeof generateLiveList === 'function') generateLiveList();
+    if (typeof updateViewSlides === 'function') updateViewSlides(typeof projecaoAtiva === 'number' ? projecaoAtiva : 0);
 }
 
 function changeFontSize() {
@@ -354,14 +475,20 @@ async function carregaLouvores() {
         console.error("Erro ao inicializar configurações padrão:", e);
     }
 
-    // 1. Restaura handles previamente autorizados e salvos no IndexedDB
+    // 1. Restaura handles e temas personalizados salvos no IndexedDB
     try {
         await MediaDB.init();
-        if (!fileHandle) {
-            var savedHandle = await MediaDB.get("app_linked_file_handle");
-            if (savedHandle && typeof savedHandle.getFile === 'function') {
-                fileHandle = savedHandle;
-            }
+        var savedCustomThemes = await MediaDB.get("app_custom_themes");
+        if (Array.isArray(savedCustomThemes) && savedCustomThemes.length > 0 && Array.isArray(configuracoes.themes)) {
+            var existingIds = new Set(configuracoes.themes.map(function(t) { return String(t.id); }));
+            var mergedAny = false;
+            savedCustomThemes.forEach(function(ct) {
+                if (ct && ct.id && !existingIds.has(String(ct.id))) {
+                    configuracoes.themes.push(ct);
+                    mergedAny = true;
+                }
+            });
+            if (mergedAny) popularSelectTemas();
         }
         if (!dirHandleSoftware) {
             var savedDir = await MediaDB.get("app_dir_handle_root");
@@ -382,15 +509,12 @@ async function carregaLouvores() {
         console.warn("Falha ao recuperar handles do IndexedDB:", e);
     }
 
-    // 2. Prioridade 1: Acervo de louvores importado ou personalizado salvo no IndexedDB (sem limite de quota)
-    try {
-        var acervoSalvo = await MediaDB.get("app_custom_data_json");
-        if (acervoSalvo) {
-            var acervoNormalizado = (typeof normalizarEstruturaLouvores === 'function') 
-                ? normalizarEstruturaLouvores(acervoSalvo) 
-                : acervoSalvo;
-            if (acervoNormalizado && Array.isArray(acervoNormalizado) && acervoNormalizado.length > 0) {
-                dados = acervoNormalizado;
+    // 2. Banco Relacional SQLite (data/coletanea.db via /api/db/catalog) ou cache IndexedDB HymnDB
+    if (typeof HymnDB !== 'undefined') {
+        try {
+            var dbCols = await HymnDB.loadCatalog();
+            if (dbCols && Array.isArray(dbCols) && dbCols.length > 0) {
+                dados = dbCols;
                 if (localStorage.getItem("warnings") !== null && localStorage.getItem("warnings") !== "") {
                     try { avisos = JSON.parse(localStorage.getItem("warnings")); } catch(e){ avisos = []; }
                 }
@@ -399,106 +523,75 @@ async function carregaLouvores() {
                 }
                 atualizaListasFromJSON(dados);
                 atualizarIndicadorVinculo();
-                marcarAlteracoesPendentes(false, true);
+                marcarAlteracoesPendentes(false, !!HymnDB.useSqlBackend);
+                setTimeout(function() { HymnDB.warmCacheInBackground(); }, 1500);
                 return;
             }
-        }
-    } catch (e) {
-        console.warn("Falha ao recuperar acervo personalizado do IndexedDB:", e);
-    }
-
-    // 3. Se temos handle restaurado e nenhum acervo customizado prioritário, tenta ler direto do disco
-    if (fileHandle) {
-        try {
-            var perm = (typeof fileHandle.queryPermission === 'function') 
-                ? await fileHandle.queryPermission({ mode: 'readwrite' }) 
-                : 'granted';
-            if (perm === 'granted') {
-                var file = await fileHandle.getFile();
-                var contents = await file.text();
-                if (contents && contents.trim().length > 0) {
-                    atualizaListaArquivos(contents);
-                    atualizarIndicadorVinculo();
-                    marcarAlteracoesPendentes(false, true);
-                    return;
-                }
-            }
         } catch (e) {
-            console.warn("Handle persistido aguardando interação do usuário:", e);
+            console.warn("Falha ao inicializar banco relacional HymnDB:", e);
         }
     }
-
-    // 4. Tenta carregar do localStorage (cache de emergência)
-    if (localStorage.getItem("data") !== null && localStorage.getItem("data") !== "" && localStorage.getItem("data") !== "[]") {
-        try {
-            atualizaListaArquivos(localStorage.getItem("data"));
-            atualizarIndicadorVinculo();
-            marcarAlteracoesPendentes(false, false);
-            return;
-        } catch (e) {
-            console.warn("Falha ao carregar do localStorage:", e);
-        }
-    }
-
-    // 5. Fallback: carrega via fetch/XMLHttpRequest do arquivo data/data.json do sistema
-    try {
-        var resp = await fetch('data/data.json');
-        if (resp.ok) {
-            var jsonText = await resp.text();
-            if (jsonText && jsonText.trim().length > 0) {
-                atualizaListaArquivos(jsonText);
-                atualizarIndicadorVinculo();
-                marcarAlteracoesPendentes(false, false);
-                return;
-            }
-        }
-    } catch (e) {
-        console.warn("Fetch de data/data.json falhou, tentando XHR legado:", e);
-    }
-
-    // Fallback XHR para navegadores legados
-    var xhr = new XMLHttpRequest();
-    xhr.overrideMimeType("application/json");
-    xhr.open('GET', 'data/data.json', true);
-    xhr.onreadystatechange = function () {
-        if (xhr.readyState == 4) {
-            if (xhr.status == "200" || xhr.status == "0") {
-                if (xhr.responseText && xhr.responseText.trim().length > 0) {
-                    atualizaListaArquivos(xhr.responseText);
-                    atualizarIndicadorVinculo();
-                    marcarAlteracoesPendentes(false, false);
-                }
-            } else {
-                console.error("Fallback XHR de data/data.json falhou com status HTTP:", xhr.status);
-            }
-        }
-    };
-    xhr.onerror = function () {
-        console.error("Erro de rede no fallback XHR ao carregar data/data.json.");
-    };
-    xhr.send(null);
 }
 
-function atualizaListaArquivos(jsonString) {
-    try {
-        var parsed = (typeof jsonString === 'object') ? jsonString : JSON.parse(jsonString);
-        dados = (typeof normalizarEstruturaLouvores === 'function') 
-            ? normalizarEstruturaLouvores(parsed) 
-            : parsed;
-    } catch (e) {
-        console.error("Erro ao analisar JSON dos louvores:", e);
-        return;
-    }
+function popularSelectPastasPptx() {
+    var sel = $('#pptxTargetCollection');
+    if (!sel.length) return;
+    sel.empty();
+    (dados || []).forEach(function(col, idx) {
+        if (!col) return;
+        var val = col.id ? String(col.id) : ('idx:' + idx);
+        var label = col.name + (col.isPrimary ? ' ★ Principal' : '');
+        sel.append('<option value="' + val + '">' + $('<div>').text(label).html() + '</option>');
+    });
+}
 
-    if (localStorage.getItem("warnings") !== null && localStorage.getItem("warnings") !== "") {
-        try { avisos = JSON.parse(localStorage.getItem("warnings")); } catch(e){ avisos = []; }
-    }
-    if (localStorage.getItem("images") !== null && localStorage.getItem("images") !== "") {
-        try { imagens = JSON.parse(localStorage.getItem("images")); } catch(e){ imagens = []; }
-    }
-    try { defaultConfigurations(); } catch(e){}
+function executarImportacaoPptxNoServidor(opts) {
+    return new Promise(function(resolve, reject) {
+        var file = opts && opts.file;
+        if (!file) return reject(new Error('Selecione um arquivo .pptx primeiro.'));
+        if (!/\.pptx$/i.test(file.name)) return reject(new Error('Por favor, selecione um arquivo válido com extensão .pptx.'));
 
-    atualizaListasFromJSON(dados);
+        var reader = new FileReader();
+        reader.onload = async function(ev) {
+            try {
+                var res = await fetch('/api/db/import-pptx', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        mode: opts.mode,
+                        fileName: file.name,
+                        collectionId: parseInt(opts.collectionId, 10) || 0,
+                        customTitle: opts.customTitle || '',
+                        edition: opts.edition || '2027',
+                        preserveCustom: opts.preserveCustom !== false,
+                        base64Data: ev.target && ev.target.result ? String(ev.target.result) : ''
+                    })
+                });
+                var json = await res.json();
+                if (!res.ok || !json.ok) {
+                    return reject(new Error((json && json.error) || ('Erro HTTP ' + res.status)));
+                }
+                // Recarrega catálogo SQLite e limpa cache de slides antigos em IndexedDB
+                if (typeof HymnDB !== 'undefined') {
+                    await HymnDB.clearSlidesCache();
+                    var updatedCols = await HymnDB.loadCatalog();
+                    if (updatedCols && updatedCols.length > 0) {
+                        dados = updatedCols;
+                        atualizaListasFromJSON(dados);
+                        popularSelectPastasPptx();
+                        setTimeout(function() { HymnDB.warmCacheInBackground(); }, 600);
+                    }
+                }
+                resolve(json);
+            } catch (err) {
+                reject(err);
+            }
+        };
+        reader.onerror = function() {
+            reject(new Error('Falha ao ler o arquivo .pptx selecionado.'));
+        };
+        reader.readAsDataURL(file);
+    });
 }
 
 function hideLoading() {
@@ -526,192 +619,46 @@ function atualizaListasFromJSON(dadosLouvores) {
         pastaAtiva = 0;
         louvorAtivo = 0;
         ref_selected = "0_0";
-        if (dadosLouvores[0] && dadosLouvores[0].songs && dadosLouvores[0].songs.length > 0) {
-            $('#title').val(dadosLouvores[0].songs[0].title || '');
-            $('#content').val(dadosLouvores[0].songs[0].content || '');
+    }
+
+    var activeSong = (dadosLouvores[pastaAtiva] && dadosLouvores[pastaAtiva].songs) ? dadosLouvores[pastaAtiva].songs[louvorAtivo] : null;
+    if (activeSong) {
+        if (typeof HymnDB !== 'undefined' && !Array.isArray(activeSong.slides) && !activeSong.content) {
+            HymnDB.ensureSongLoaded(activeSong).then(function() {
+                if (typeof window.carregarLouvorNoEditor === 'function') {
+                    window.carregarLouvorNoEditor(pastaAtiva, louvorAtivo, activeSong);
+                }
+            });
+        } else if (typeof window.carregarLouvorNoEditor === 'function') {
+            window.carregarLouvorNoEditor(pastaAtiva, louvorAtivo, activeSong);
         } else {
-            $('#title').val('');
-            $('#content').val('');
+            $('#title').val(activeSong.title || '');
+            $('#content').val(activeSong.content || '');
         }
-    } else if (!$('#title').val() && dadosLouvores[pastaAtiva].songs[louvorAtivo]) {
-        $('#title').val(dadosLouvores[pastaAtiva].songs[louvorAtivo].title || '');
-        $('#content').val(dadosLouvores[pastaAtiva].songs[louvorAtivo].content || '');
+    } else {
+        $('#title').val('');
+        $('#content').val('');
     }
 
     if (typeof window.hidratarMidiasDoMediaDB === 'function') {
         window.hidratarMidiasDoMediaDB();
     }
 
+    popularSelectPastasPptx();
     generateLiveList();
     hideLoading();
 }
 
-// Processa arquivo ou texto de acervo externo, normaliza, atualiza UI e persiste com prioridade máxima
-async function processarImportacaoLouvores(conteudoTexto, nomeArquivo) {
-    try {
-        if (!conteudoTexto) {
-            alert("O arquivo selecionado está vazio.");
-            return false;
-        }
-
-        var parsed = null;
-        if (typeof conteudoTexto === 'string') {
-            var limpo = conteudoTexto.replace(/^\uFEFF/, '').trim();
-            if (!limpo) {
-                alert("O arquivo selecionado está vazio.");
-                return false;
-            }
-            parsed = JSON.parse(limpo);
-        } else if (typeof conteudoTexto === 'object') {
-            parsed = conteudoTexto;
-        }
-
-        var normalizado = (typeof normalizarEstruturaLouvores === 'function')
-            ? normalizarEstruturaLouvores(parsed)
-            : (Array.isArray(parsed) ? parsed : null);
-
-        if (!normalizado || !normalizado.length) {
-            alert("O arquivo selecionado não contém uma estrutura reconhecível de louvores.\nCertifique-se de que o arquivo JSON contenha pastas e louvores ou uma lista de cânticos.");
-            return false;
-        }
-
-        // Atualiza a variável global do acervo
-        dados = normalizado;
-
-        // Limpa busca e redefine ponteiros litúrgicos
-        $('#treesearch').val('');
-        pastaAtiva = 0;
-        louvorAtivo = 0;
-        ref_selected = "0_0";
-
-        // Atualiza diretamente o editor central para o primeiro louvor do novo acervo
-        if (dados[0] && dados[0].songs && dados[0].songs.length > 0) {
-            $('#title').val(dados[0].songs[0].title || '');
-            $('#content').val(dados[0].songs[0].content || '');
-        } else {
-            $('#title').val('');
-            $('#content').val('');
-        }
-
-        // Limpa a fila ao vivo para evitar inconsistências de índices do acervo antigo
-        projecao = [];
-        projecaoAtiva = 0;
-        $('#livesongs tbody').empty();
-
-        // Renderiza a árvore nativa com o novo acervo
-        renderizarArvoreNativa(dados, avisos, imagens);
-
-        // Abre automaticamente a primeira pasta da árvore
-        setTimeout(function() {
-            var firstFolder = $('.tree-folder[data-folder-id="0"]');
-            if (firstFolder.length && !firstFolder.hasClass('open')) {
-                firstFolder.addClass('open');
-                firstFolder.find('.tree-caret').text('▼');
-                firstFolder.children('.tree-children').show();
-            }
-            var firstSong = $('.tree-song[data-folder-id="0"][data-song-id="0"]');
-            if (firstSong.length) {
-                $('.tree-song').removeClass('active');
-                firstSong.addClass('active');
-            }
-        }, 80);
-
-        // Salva com máxima persistência em todos os canais (IndexedDB, Servidor Local, Disco e localStorage)
-        if (typeof salvarAcervoCompleto === 'function') {
-            await salvarAcervoCompleto(dados);
-        } else {
-            try { localStorage.setItem('data', JSON.stringify(sanitizarDadosParaJson(dados))); } catch(e){}
-            try { await MediaDB.save("app_custom_data_json", sanitizarDadosParaJson(dados)); } catch(e){}
-            salvarDiretoNoDisco();
-        }
-
-        // Notifica catálogo remoto se ativo
-        window.catalogoLouvoresRemoto = dados;
-        if (typeof window.wsTransmitirAtualizacao === 'function') {
-            try {
-                window.wsTransmitirAtualizacao({ tipo: 'catalogo', dados: dados });
-            } catch(e){}
-        }
-
-        // Fecha modais de importação
-        $('#importModal').modal('hide');
-        $('#carregarModal').modal('hide');
-        $('#loadModal').modal('hide');
-
-        var totalPastas = dados.length;
-        var totalLouvores = dados.reduce(function(acc, pasta) {
-            return acc + (pasta && pasta.songs ? pasta.songs.length : 0);
-        }, 0);
-
-        var msgSucesso = "Acervo de louvores importado e carregado com sucesso!\n\n" +
-                         "Pastas carregadas: " + totalPastas + "\n" +
-                         "Total de louvores: " + totalLouvores + "\n\n" +
-                         "O acervo foi salvo e permanecerá ativo mesmo ao reiniciar o sistema.";
-        alert(msgSucesso);
-        return true;
-    } catch (err) {
-        console.error("Erro ao importar acervo de louvores:", err);
-        alert("Erro ao ler e carregar o arquivo JSON de louvores:\n" + (err.message || err));
-        return false;
-    }
-}
-
-// Restaura a coletânea original do sistema de data/data.json
-async function restaurarColetaneaPadrao() {
-    if (!confirm("Deseja realmente restaurar a coletânea de louvores padrão do sistema?\n\nQualquer acervo importado ou modificação salva será substituída pelos louvores originais do software.")) {
-        return;
-    }
-
-    try {
-        showLoading();
-        // 1. Remove acervo customizado do IndexedDB e localStorage
-        await MediaDB.init();
-        await MediaDB.remove("app_custom_data_json");
-        try { localStorage.removeItem("data"); } catch(e){}
-
-        // 2. Carrega a coletânea padrão de data/data.json via fetch
-        var resp = await fetch('data/data.json?t=' + Date.now());
-        if (resp.ok) {
-            var jsonText = await resp.text();
-            var parsed = JSON.parse(jsonText);
-            dados = (typeof normalizarEstruturaLouvores === 'function') 
-                ? normalizarEstruturaLouvores(parsed) 
-                : parsed;
-            pastaAtiva = 0;
-            louvorAtivo = 0;
-            ref_selected = "0_0";
-            $('#treesearch').val('');
-            if (dados[0] && dados[0].songs && dados[0].songs.length > 0) {
-                $('#title').val(dados[0].songs[0].title || '');
-                $('#content').val(dados[0].songs[0].content || '');
-            }
-            projecao = [];
-            projecaoAtiva = 0;
-            $('#livesongs tbody').empty();
-            renderizarArvoreNativa(dados, avisos, imagens);
-            marcarAlteracoesPendentes(false, false);
-            alert("Coletânea padrão do sistema restaurada com sucesso!");
-        } else {
-            throw new Error("Não foi possível carregar data/data.json (HTTP " + resp.status + ")");
-        }
-    } catch(err) {
-        console.error("Erro ao restaurar coletânea padrão:", err);
-        alert("Erro ao restaurar a coletânea padrão: " + (err.message || err));
-    } finally {
-        hideLoading();
-    }
-}
-
 if (typeof window !== 'undefined') {
-    window.processarImportacaoLouvores = processarImportacaoLouvores;
-    window.restaurarColetaneaPadrao = restaurarColetaneaPadrao;
+    window.executarImportacaoPptxNoServidor = executarImportacaoPptxNoServidor;
+    window.popularSelectPastasPptx = popularSelectPastasPptx;
 }
 
 // ==========================================
 // 2. EDITOR DE LOUVORES E FORMATAÇÃO LITÚRGICA
 // ==========================================
 $(document).ready(function() {
-    // Salvar edições do louvor ativo
+    // Salvar edições do louvor ativo (persiste atomicamente no SQLite + IndexedDB)
     $("#save, #salvar").off('click').on('click', async function(e) {
         if (e && e.preventDefault) e.preventDefault();
 
@@ -724,24 +671,38 @@ $(document).ready(function() {
             return;
         }
 
-        var newTitle = $('#title').val().trim();
-        var newContent = $('#content').val();
+        var editResult = (typeof window.obterSlidesEditadosDoEditor === 'function')
+            ? window.obterSlidesEditadosDoEditor()
+            : { title: $('#title').val().trim(), slides: null, content: $('#content').val() };
 
-        if (!newTitle) {
+        if (!editResult.title) {
             alert("O título do louvor não pode ficar em branco.");
             return;
         }
 
-        dados[pastaAtiva].songs[louvorAtivo].title = newTitle;
-        dados[pastaAtiva].songs[louvorAtivo].content = newContent;
+        var songRef = dados[pastaAtiva].songs[louvorAtivo];
+        songRef.title = editResult.title;
+        songRef.content = editResult.content;
+        if (Array.isArray(editResult.slides)) {
+            songRef.slides = editResult.slides;
+            songRef.slideCount = editResult.slides.length;
+        }
+        songRef.isCustomEdited = true;
         ref_selected = pastaAtiva + "_" + louvorAtivo;
 
         var gravado = false;
-        if (typeof salvarAcervoCompleto === 'function') {
+        if (typeof HymnDB !== 'undefined' && HymnDB.useSqlBackend) {
+            try {
+                var savedHymn = await HymnDB.saveHymn(dados[pastaAtiva], songRef);
+                if (savedHymn && savedHymn.id) {
+                    dados[pastaAtiva].songs[louvorAtivo] = Object.assign(songRef, savedHymn);
+                    gravado = true;
+                }
+            } catch (errDb) {
+                console.error("Erro ao salvar louvor no SQLite:", errDb);
+            }
+        } else if (typeof salvarAcervoCompleto === 'function') {
             gravado = await salvarAcervoCompleto(dados);
-        } else {
-            try { localStorage.setItem('data', JSON.stringify(sanitizarDadosParaJson(dados))); } catch(err){}
-            gravado = await salvarDiretoNoDisco();
         }
         marcarAlteracoesPendentes(false, gravado);
         renderizarArvoreNativa(dados, avisos, imagens);
@@ -751,7 +712,7 @@ $(document).ready(function() {
         if (badgeEd.length) {
             badgeEd.removeClass('badge-warning text-dark').addClass('badge-success text-white');
             if (gravado) {
-                badgeEd.html('<i class="fas fa-check-circle mr-1"></i> Louvor salvo no disco!');
+                badgeEd.html('<i class="fas fa-check-circle mr-1"></i> Salvo no banco SQLite!');
             } else {
                 badgeEd.html('<i class="fas fa-check-circle mr-1"></i> Salvo no cache local');
             }
@@ -949,9 +910,12 @@ $(document).ready(function() {
         }
 
         try { localStorage.setItem('warnings', JSON.stringify(avisos)); } catch(e){}
-        try { localStorage.setItem('data', JSON.stringify(sanitizarDadosParaJson(dados))); } catch(e){}
-        salvarDiretoNoDisco();
-        marcarAlteracoesPendentes(true);
+        if (targetFolderId >= 0 && dados[targetFolderId] && typeof window.salvarAssetsPastaNoBanco === 'function') {
+            window.salvarAssetsPastaNoBanco(dados[targetFolderId]);
+        } else if (typeof salvarAcervoCompleto === 'function') {
+            salvarAcervoCompleto(dados);
+        }
+        marcarAlteracoesPendentes(false, !!(typeof HymnDB !== 'undefined' && HymnDB.useSqlBackend));
         renderizarArvoreNativa(dados, avisos, imagens);
         $('#newWarningModal').modal('hide');
     });
@@ -960,7 +924,69 @@ $(document).ready(function() {
     // 4. CONFIGURAÇÕES & ATALHOS DE TECLADO
     // ==========================================
     $("#btnAbrirConf").click(function(){ 
+        popularSelectPastasPptx();
+        $('#pptxImportStatus').hide();
         $('#confModal').modal('toggle');
+    });
+
+    function mostrarStatusPptx(tipo, texto) {
+        var el = $('#pptxImportStatus');
+        el.removeClass('alert-success alert-danger alert-info').addClass('alert-' + tipo).text(texto).show();
+    }
+
+    $('#btnRunPptxUpdate').off('click').on('click', async function() {
+        var input = document.getElementById('pptxUpdateFile');
+        var file = input && input.files && input.files[0];
+        if (!file) {
+            mostrarStatusPptx('danger', 'Selecione o arquivo .pptx da Coletânea Principal.');
+            return;
+        }
+        var btn = $(this).prop('disabled', true);
+        mostrarStatusPptx('info', 'Lendo e processando slides do PPTX no banco SQLite... Aguarde.');
+        try {
+            var res = await executarImportacaoPptxNoServidor({
+                mode: 'update_primary',
+                file: file,
+                edition: ($('#pptxEditionLabel').val() || '2027').trim(),
+                preserveCustom: $('#pptxPreserveCustom').is(':checked')
+            });
+            mostrarStatusPptx('success', 'Coletânea Principal atualizada com sucesso! Novos: ' + (res.importedCount || 0) + ', Atualizados: ' + (res.updatedCount || 0) + ', Editados preservados: ' + (res.skippedCustom || 0) + '.');
+            input.value = '';
+        } catch (err) {
+            console.error('Erro ao atualizar coletânea via PPTX:', err);
+            mostrarStatusPptx('danger', 'Falha na atualização PPTX: ' + (err.message || err));
+        } finally {
+            btn.prop('disabled', false);
+        }
+    });
+
+    $('#btnRunPptxSingle').off('click').on('click', async function() {
+        var input = document.getElementById('pptxSingleFile');
+        var file = input && input.files && input.files[0];
+        if (!file) {
+            mostrarStatusPptx('danger', 'Selecione um arquivo .pptx do louvor separado.');
+            return;
+        }
+        var selCol = $('#pptxTargetCollection').val() || '';
+        var colId = selCol.startsWith('idx:') ? 0 : (parseInt(selCol, 10) || 0);
+        var btn = $(this).prop('disabled', true);
+        mostrarStatusPptx('info', 'Importando slides e gráficos do louvor PPTX...');
+        try {
+            var res = await executarImportacaoPptxNoServidor({
+                mode: 'add_hymn',
+                file: file,
+                collectionId: colId,
+                customTitle: ($('#pptxSingleTitle').val() || '').trim()
+            });
+            mostrarStatusPptx('success', 'Louvor "' + (res.hymn ? res.hymn.title : file.name) + '" importado para o banco com ' + (res.hymn && res.hymn.slides ? res.hymn.slides.length : 1) + ' slide(s)!');
+            input.value = '';
+            $('#pptxSingleTitle').val('');
+        } catch (err) {
+            console.error('Erro ao importar louvor separado via PPTX:', err);
+            mostrarStatusPptx('danger', 'Falha na importação PPTX: ' + (err.message || err));
+        } finally {
+            btn.prop('disabled', false);
+        }
     });
 
     $("#btnAbout").click(function(){
@@ -970,7 +996,7 @@ $(document).ready(function() {
         $('#modalNotImplemented > .modal-dialog > .modal-content > .modal-header > h5').html(title);
         var bodyHtml = `
           <div class="p-1">
-            <h5 class="text-warning mb-2"><i class="fas fa-desktop mr-1"></i> Projeção ICM HTML5 <span class="badge badge-warning text-dark ml-1">v2.3</span></h5>
+            <h5 class="text-warning mb-2"><i class="fas fa-desktop mr-1"></i> Projeção ICM HTML5 <span class="badge badge-warning text-dark ml-1">v3.0</span></h5>
             <p class="mb-3 text-light">Sistema avançado de projeção e transmissão de louvores, textos bíblicos e avisos para cultos.</p>
 
             <div class="alert alert-warning text-dark p-2 mb-3 small border-0" role="alert">
@@ -979,7 +1005,7 @@ $(document).ready(function() {
             </div>
             
             <div class="card bg-secondary text-light p-3 mb-3 border-0">
-              <p class="mb-1 font-weight-bold"><i class="fas fa-code-branch mr-1 text-info"></i> Manutenção e Desenvolvimento (v2.3):</p>
+              <p class="mb-1 font-weight-bold"><i class="fas fa-code-branch mr-1 text-info"></i> Manutenção e Desenvolvimento (v3.0):</p>
               <p class="mb-2 text-warning small font-weight-bold"><i class="fas fa-map-marker-alt mr-1"></i> ICM - Leopoldina / MG</p>
               
               <div class="border-top border-dark pt-2 mb-2">
@@ -1006,59 +1032,6 @@ $(document).ready(function() {
         `;
         $('#modalNotImplemented > .modal-dialog > .modal-content > .modal-body').html(bodyHtml);
         $('#modalNotImplemented').modal('show');
-    });
-
-    $('#btnVincularDataBanner').click(function() {
-        if (typeof vincularDataJson === 'function') {
-            vincularDataJson();
-        }
-    });
-
-    $('#btnDispensarBanner').click(function() {
-        $('#bannerVincularData').slideUp(200);
-    });
-
-    // ==========================================
-    // MENU IMPORTAR / EXPORTAR E VINCULAR
-    // ==========================================
-    $("#linkFile").off('click').on('click', async function(e) {
-        if (e && e.preventDefault) e.preventDefault();
-        await vincularDataJson();
-    });
-
-    $("#export, #exportarJson").off('click').on('click', function(e) {
-        if (e && e.preventDefault) e.preventDefault();
-        var dadosParaExportar = sanitizarDadosParaJson(dados);
-        var dataStr = "data:text/json;charset=utf-8," + encodeURIComponent(JSON.stringify(dadosParaExportar, null, 2));
-        var downloadAnchor = document.createElement('a');
-        downloadAnchor.setAttribute("href", dataStr);
-        downloadAnchor.setAttribute("download", "data.json");
-        document.body.appendChild(downloadAnchor);
-        downloadAnchor.click();
-        downloadAnchor.remove();
-    });
-
-    $("#import").off('click').on('click', function(e) {
-        if (e && e.preventDefault) e.preventDefault();
-        $('#importModal').modal('show');
-    });
-
-    $("#filedata").off('change').on('change', function(e) {
-        var file = (e.target.files && e.target.files[0]) || (this.files && this.files[0]);
-        if (!file) return;
-        var inputEl = this;
-        var reader = new FileReader();
-        reader.onload = async function(event) {
-            await processarImportacaoLouvores(event.target.result, file.name);
-            inputEl.value = '';
-        };
-        reader.onerror = function() {
-            alert("Erro ao ler o arquivo selecionado.");
-            inputEl.value = '';
-        };
-        reader.readAsText(file);
-        $('#loadModal').modal('hide');
-        $('#carregarModal').modal('hide');
     });
 
     // ==========================================
@@ -1096,10 +1069,79 @@ $(document).ready(function() {
         var selectedTheme = $(this).val(); 
         configuracoes.active_theme = selectedTheme;
         changeTheme();
-        try {
-            localStorage.setItem('settings', JSON.stringify(configuracoes));
-            localStorage.setItem('configuracoes', JSON.stringify(configuracoes));
-        } catch(e){}
+        atualizarInfoTemaSelecionado();
+        salvarConfiguracoesPersistentes();
+    });
+
+    function mostrarStatusTemaCustom(tipo, msg) {
+        var box = $('#customThemeStatus');
+        if (!box.length) return;
+        box.removeClass('text-success text-danger text-warning').addClass('text-' + tipo).text(msg).show();
+        setTimeout(function() { box.fadeOut(300); }, 3500);
+    }
+
+    $('#btnQuickSaveThemeFromBg').off('click').on('click', function() {
+        $('#tema-tab').tab('show');
+        setTimeout(function() { $('#customThemeName').focus(); }, 180);
+    });
+
+    $('#btnSaveCustomTheme').off('click').on('click', function() {
+        var nome = ($('#customThemeName').val() || '').trim();
+        if (!nome) {
+            alert('Digite um nome para identificar o seu tema personalizado.');
+            $('#customThemeName').focus();
+            return;
+        }
+        var curTheme = obterTemaPorId(configuracoes.active_theme);
+        var baseCss = (curTheme && (curTheme.baseFile || curTheme.file)) ? (curTheme.baseFile || curTheme.file) : 'icm';
+        var newId = 'custom_' + Date.now();
+        var novoTema = {
+            id: newId,
+            name: nome,
+            file: baseCss,
+            baseFile: baseCss,
+            isCustom: true,
+            backgrounds: clonarBackgrounds(configuracoes.backgrounds),
+            fontSize: parseFloat(configuracoes.fontSize) || 2,
+            telaPadraoTexto: configuracoes.telaPadraoTexto ? 1 : 0,
+            updatedAt: Date.now()
+        };
+        if (!Array.isArray(configuracoes.themes)) configuracoes.themes = [];
+        configuracoes.themes.push(novoTema);
+        configuracoes.active_theme = newId;
+        popularSelectTemas();
+        salvarConfiguracoesPersistentes();
+        $('#customThemeName').val('');
+        mostrarStatusTemaCustom('success', 'Tema "' + nome + '" salvo com imagens, cores e fonte atuais!');
+    });
+
+    $('#btnUpdateCustomTheme').off('click').on('click', function() {
+        var curTheme = obterTemaPorId(configuracoes.active_theme);
+        if (!curTheme || !curTheme.isCustom) return;
+        var nomeNovo = ($('#customThemeName').val() || '').trim();
+        if (nomeNovo) curTheme.name = nomeNovo;
+        curTheme.backgrounds = clonarBackgrounds(configuracoes.backgrounds);
+        curTheme.fontSize = parseFloat(configuracoes.fontSize) || 2;
+        curTheme.telaPadraoTexto = configuracoes.telaPadraoTexto ? 1 : 0;
+        curTheme.updatedAt = Date.now();
+        popularSelectTemas();
+        salvarConfiguracoesPersistentes();
+        $('#customThemeName').val('');
+        mostrarStatusTemaCustom('success', 'Tema "' + curTheme.name + '" atualizado com sucesso!');
+    });
+
+    $('#btnDeleteCustomTheme').off('click').on('click', function() {
+        var curTheme = obterTemaPorId(configuracoes.active_theme);
+        if (!curTheme || !curTheme.isCustom) return;
+        if (!confirm('Deseja excluir o tema personalizado "' + curTheme.name + '"?')) return;
+        configuracoes.themes = (configuracoes.themes || []).filter(function(t) {
+            return String(t.id) !== String(curTheme.id);
+        });
+        configuracoes.active_theme = (configuracoes.themes[0] && configuracoes.themes[0].id) ? configuracoes.themes[0].id : 1;
+        popularSelectTemas();
+        changeTheme();
+        salvarConfiguracoesPersistentes();
+        mostrarStatusTemaCustom('warning', 'Tema personalizado excluído.');
     });
 
     $('#fontSizeRange').on('input change', function() {
@@ -1108,40 +1150,17 @@ $(document).ready(function() {
         $('#currentFontSize').text(configuracoes.fontSize);
         atualizaFontSizeText();
         changeFontSize();
-        try {
-            localStorage.setItem('settings', JSON.stringify(configuracoes));
-            localStorage.setItem('configuracoes', JSON.stringify(configuracoes));
-        } catch(e){}
+        salvarConfiguracoesPersistentes();
     });
 
     $("#activeTextStandartScr").change(function() {
         if ($(this).is(':checked')) {
-            $("#activeTextStandartScr2").prop('checked', false);
             configuracoes.telaPadraoTexto = 1;
         } else {
             configuracoes.telaPadraoTexto = 0;
         }
         setTelaPadraoHtml(configuracoes.telaPadraoTexto);
-        try {
-            localStorage.setItem('settings', JSON.stringify(configuracoes));
-            localStorage.setItem('configuracoes', JSON.stringify(configuracoes));
-        } catch(e){}
-        generateLiveList();
-        updateViewSlides(projecaoAtiva);
-    });
-
-    $("#activeTextStandartScr2").change(function() { 
-        if ($(this).is(':checked')) {
-            $("#activeTextStandartScr").prop('checked', false);
-            configuracoes.telaPadraoTexto = 2;
-        } else {
-            configuracoes.telaPadraoTexto = 0;
-        }
-        setTelaPadraoHtml(configuracoes.telaPadraoTexto);
-        try {
-            localStorage.setItem('settings', JSON.stringify(configuracoes));
-            localStorage.setItem('configuracoes', JSON.stringify(configuracoes));
-        } catch(e){}
+        salvarConfiguracoesPersistentes();
         generateLiveList();
         updateViewSlides(projecaoAtiva);
     });
@@ -1216,6 +1235,7 @@ $(document).ready(function() {
                 reader.readAsDataURL(file);
             };
             tempVideo.onerror = function() {
+                try { URL.revokeObjectURL(videoBlobUrl); } catch(e){}
                 alert("Não foi possível carregar os metadados do vídeo. Certifique-se de que é um formato compatível (MP4/AVI).");
                 $('#imagesToAdd').val('');
             };
@@ -1314,29 +1334,32 @@ $(document).ready(function() {
         reloadListOfImages();
         $('#cropAdjustModal').modal('hide');
         $('#imagesToAdd').val('');
-        currentCropImage = null;
+        ctx = null;
+        outCanvas.width = 0;
+        outCanvas.height = 0;
+        if (currentCropImage) {
+            try { currentCropImage.src = ''; } catch(e){}
+            currentCropImage = null;
+        }
     });
 
-    $("#fileImport").off('change').on('change', function(e) {
-        var file = (e.target.files && e.target.files[0]) || (this.files && this.files[0]);
-        if (!file) return;
-        var inputEl = this;
-        var reader = new FileReader();
-        reader.onload = async function(evt) {
-            await processarImportacaoLouvores(evt.target.result, file.name);
-            inputEl.value = '';
-        };
-        reader.onerror = function() {
-            alert("Erro ao ler o arquivo selecionado no disco.");
-            inputEl.value = '';
-        };
-        reader.readAsText(file);
+    // Libera decodificadores de vídeo e canvas ocultos ao fechar modais de fundo
+    $('#selectImageModal').on('hidden.bs.modal', function() {
+        $('#images video').each(function() {
+            try { this.pause(); this.removeAttribute('src'); this.load(); } catch(e){}
+        });
+        $('#images').empty();
     });
-
-    // Botão para restaurar a coletânea de louvores padrão de fábrica
-    $("#btnRestaurarPadrao").off('click').on('click', function(e) {
-        if (e && e.preventDefault) e.preventDefault();
-        restaurarColetaneaPadrao();
+    $('#cropAdjustModal').on('hidden.bs.modal', function() {
+        var c = document.getElementById('cropPreviewCanvas');
+        if (c) {
+            var cctx = c.getContext('2d');
+            if (cctx) cctx.clearRect(0, 0, c.width, c.height);
+        }
+        if (currentCropImage) {
+            try { currentCropImage.src = ''; } catch(e){}
+            currentCropImage = null;
+        }
     });
 
     // Atalhos de navegação litúrgica (Setas direcionais). Blackout e Congelar permanecem exclusivamente via botões na interface para evitar conflitos ao digitar.
@@ -1379,18 +1402,16 @@ $(document).ready(function() {
         }
     }, 1000);
 
-    // Inicia monitoramento contínuo das pastas automáticas
-    setInterval(escanearPastasAutomaticas, 5000);
+    // Inicia monitoramento contínuo das pastas automáticas (pausado quando aba está oculta)
+    setInterval(function() {
+        if (typeof document !== 'undefined' && document.hidden) return;
+        escanearPastasAutomaticas();
+    }, 8000);
     window.addEventListener('focus', function() {
         if (typeof window.solicitarScanPastasDebounce === 'function') {
             window.solicitarScanPastasDebounce();
         } else {
             escanearPastasAutomaticas();
         }
-    });
-
-    // Vínculo do data.json via clique no badge de status
-    $('#fileHandleStatus').css('cursor', 'pointer').off('click').on('click', function() {
-        vincularDataJson();
     });
 });

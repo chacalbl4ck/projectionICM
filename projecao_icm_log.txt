@@ -65,3 +65,66 @@
 [2026-12-10 22:49:21.573] [INFO] [SSE] Painel principal (host) desconectado do stream SSE | 127.0.0.1
 [2026-12-10 22:49:55.869] [INFO] [UPDATER] Verificação GitHub concluída | Repo=chacalbl4ck/projectionICMv2 Local=d573901533f7d5f291ef2b78e50b60db5853ae29 Remoto=408b6272588a7e7fef01d351383647dc0239378f
 [2026-12-10 22:50:07.066] [INFO] [DESKTOP] Projeção ICM encerrado normalmente.
+[2026-12-11T02:05:02.2296025Z] [INFO] [SERVER] Servidor desktop v2.3 iniciado | porta=3000, pinEnabled=True, webRoot=C:\Users\Caio\Desktop\projeçãoicm\projectionICMv2\
+[2026-12-11T02:05:03.7949918Z] [INFO] [CLIENT] 
+[2026-12-11T02:05:03.8103828Z] [INFO] [CLIENT] 
+[2026-12-11T02:05:04.7770142Z] [INFO] [CLIENT] 
+[2026-12-11T02:05:12.5570174Z] [WARN] [HTTP] Arquivo estático não encontrado (404) | /videos/A Luz que brilha mais que o sol - LOUVOR - Crianças, Intermediários e Adolescentes.mp4
+[2026-12-11T02:05:16.5014421Z] [INFO] [CLIENT] 
+[2026-12-11T02:05:47.4022569Z] [INFO] [CLIENT] 
+[2026-12-13T11:18:20.0564945Z] [INFO] [SERVER] Servidor desktop v2.3 iniciado | porta=3000, pinEnabled=True, webRoot=C:\Users\Caio\Desktop\projeçãoicm\projectionICMv2\
+[2026-12-13T11:18:21.4851162Z] [INFO] [CLIENT] 
+[2026-12-13T11:18:21.5226780Z] [INFO] [CLIENT] 
+[2026-12-13T11:18:22.2034742Z] [INFO] [CLIENT] 
+[2026-12-13T11:28:52.9459367Z] [INFO] [SERVER] Servidor desktop v2.3 iniciado | porta=3000, pinEnabled=True, webRoot=C:\Users\Caio\Desktop\projeçãoicm\projectionICMv2\
+[2026-12-13T11:28:54.3235686Z] [INFO] [CLIENT] 
+[2026-12-13T11:28:54.3255683Z] [INFO] [CLIENT] 
+[2026-12-13T11:28:55.1155611Z] [INFO] [CLIENT] 
+[2026-12-13T11:29:33.2011608Z] [INFO] [CLIENT] 
+[2026-12-13T11:39:46.8536579Z] [INFO] [SERVER] Servidor desktop v3.0 iniciado | porta=3000, pinEnabled=True, webRoot=C:\Users\Caio\Desktop\projeçãoicm\projectionICMv2\
+[2026-12-13T11:39:47.9789821Z] [INFO] [CLIENT] 
+[2026-12-13T11:39:47.9935672Z] [INFO] [CLIENT] 
+[2026-12-13T11:39:48.6312282Z] [INFO] [CLIENT] 
+[2026-12-13T11:43:37.5871937Z] [INFO] [SERVER] Servidor desktop v3.0 iniciado | porta=3000, pinEnabled=True, webRoot=C:\Users\Caio\Desktop\projeçãoicm\projectionICMv2\
+[2026-12-13T11:43:38.8244564Z] [INFO] [CLIENT] 
+[2026-12-13T11:43:38.8275338Z] [INFO] [CLIENT] 
+[2026-12-13T11:43:39.4769781Z] [INFO] [CLIENT] 
+[2026-12-13T11:45:32.8557697Z] [WARN] [HTTP] Arquivo estático não encontrado (404) | /videos/1 HORA DE LOUVORES AVULSOS ICM - Vol. 1.mp4
+[2026-12-13T11:45:32.8652894Z] [WARN] [HTTP] Arquivo estático não encontrado (404) | /videos/1 HORA DE LOUVORES AVULSOS ICM - Vol. 1.mp4
+[2026-12-13T11:45:32.8727887Z] [INFO] [CLIENT] 
+[2026-12-13T11:45:33.9061199Z] [WARN] [HTTP] Arquivo estático não encontrado (404) | /videos/1 HORA DE LOUVORES AVULSOS ICM - Vol. 1.mp4
+[2026-12-13T11:45:33.9121820Z] [INFO] [CLIENT] 
+[2026-12-13T11:45:33.9553373Z] [WARN] [HTTP] Arquivo estático não encontrado (404) | /videos/1 HORA DE LOUVORES AVULSOS ICM - Vol. 1.mp4
+[2026-12-13T11:45:33.9624371Z] [WARN] [HTTP] Arquivo estático não encontrado (404) | /videos/1 HORA DE LOUVORES AVULSOS ICM - Vol. 1.mp4
+[2026-12-13T11:45:45.3490762Z] [WARN] [HTTP] Arquivo estático não encontrado (404) | /videos/1 HORA DE LOUVORES AVULSOS ICM - Vol. 1.mp4
+[2026-12-13T11:45:45.3686352Z] [WARN] [HTTP] Arquivo estático não encontrado (404) | /videos/1 HORA DE LOUVORES AVULSOS ICM - Vol. 1.mp4
+[2026-12-13T11:45:45.3748659Z] [INFO] [CLIENT] 
+[2026-12-13T11:45:45.9333698Z] [INFO] [CLIENT] 
+[2026-12-13T11:45:47.0962584Z] [WARN] [HTTP] Arquivo estático não encontrado (404) | /videos/1 HORA DE LOUVORES AVULSOS ICM - Vol. 1.mp4
+[2026-12-13T11:45:47.1032790Z] [INFO] [CLIENT] 
+[2026-12-13T11:45:47.1052883Z] [WARN] [HTTP] Arquivo estático não encontrado (404) | /videos/1 HORA DE LOUVORES AVULSOS ICM - Vol. 1.mp4
+[2026-12-13T11:45:49.0741083Z] [WARN] [HTTP] Arquivo estático não encontrado (404) | /videos/1 HORA DE LOUVORES AVULSOS ICM - Vol. 1.mp4
+[2026-12-13T11:45:49.0806263Z] [INFO] [CLIENT] 
+[2026-12-13T11:45:54.8441160Z] [WARN] [HTTP] Arquivo estático não encontrado (404) | /videos/1 HORA DE LOUVORES AVULSOS ICM - Vol. 1.mp4
+[2026-12-13T11:45:54.8471305Z] [WARN] [HTTP] Arquivo estático não encontrado (404) | /videos/Já cheguei até aqui – Louvor de perseverança e fé nos momentos difíceis _ ICM.mp4
+[2026-12-13T11:45:54.8686445Z] [INFO] [CLIENT] 
+[2026-12-13T11:45:56.4420725Z] [WARN] [HTTP] Arquivo estático não encontrado (404) | /videos/Já cheguei até aqui – Louvor de perseverança e fé nos momentos difíceis _ ICM.mp4
+[2026-12-13T11:45:56.4495946Z] [INFO] [CLIENT] 
+[2026-12-13T11:45:56.4930160Z] [WARN] [HTTP] Arquivo estático não encontrado (404) | /videos/Já cheguei até aqui – Louvor de perseverança e fé nos momentos difíceis _ ICM.mp4
+[2026-12-13T11:45:56.5035299Z] [WARN] [HTTP] Arquivo estático não encontrado (404) | /videos/Já cheguei até aqui – Louvor de perseverança e fé nos momentos difíceis _ ICM.mp4
+[2026-12-13T11:46:02.8678241Z] [WARN] [HTTP] Arquivo estático não encontrado (404) | /videos/Já cheguei até aqui – Louvor de perseverança e fé nos momentos difíceis _ ICM.mp4
+[2026-12-13T11:46:02.8698968Z] [WARN] [HTTP] Arquivo estático não encontrado (404) | /videos/1 HORA DE LOUVORES AVULSOS ICM - Vol. 1.mp4
+[2026-12-13T11:46:02.8748997Z] [INFO] [CLIENT] 
+[2026-12-13T11:46:03.3119971Z] [WARN] [HTTP] Arquivo estático não encontrado (404) | /videos/Já cheguei até aqui – Louvor de perseverança e fé nos momentos difíceis _ ICM.mp4
+[2026-12-13T11:50:42.3095300Z] [INFO] [SERVER] Servidor desktop v3.0 iniciado | porta=3000, pinEnabled=True, webRoot=C:\Users\Caio\Desktop\projeçãoicm\projectionICMv2\
+[2026-12-13T11:50:43.4729492Z] [INFO] [CLIENT:INDEX:LIFECYCLE] Página inicializada (INDEX) | http://localhost:3000/index.html
+[2026-12-13T11:50:43.5135972Z] [INFO] [CLIENT:VIEW:LIFECYCLE] Página inicializada (VIEW) | http://localhost:3000/view.html
+[2026-12-13T11:50:44.1629438Z] [INFO] [CLIENT:VIEW:LIFECYCLE] Página inicializada (VIEW) | http://localhost:3000/view.html
+[2026-12-13T12:01:31.0199846Z] [INFO] [SERVER] Servidor desktop v3.0 iniciado | porta=3000, pinEnabled=True, webRoot=C:\Users\Caio\Desktop\projeçãoicm\projectionICMv2\
+[2026-12-13T12:01:32.9911985Z] [INFO] [CLIENT:INDEX:LIFECYCLE] Página inicializada (INDEX) | http://localhost:3000/index.html
+[2026-12-13T12:01:32.9942458Z] [INFO] [CLIENT:VIEW:LIFECYCLE] Página inicializada (VIEW) | http://localhost:3000/view.html
+[2026-12-13T12:01:33.7533335Z] [INFO] [CLIENT:VIEW:LIFECYCLE] Página inicializada (VIEW) | http://localhost:3000/view.html
+[2026-12-13T12:23:53.7950791Z] [INFO] [SERVER] Servidor desktop v3.0 iniciado | porta=3000, pinEnabled=True, webRoot=C:\Users\Caio\Desktop\projeçãoicm\projectionICMv2\
+[2026-12-13T12:23:55.0742855Z] [INFO] [CLIENT:INDEX:LIFECYCLE] Página inicializada (INDEX) | http://localhost:3000/index.html
+[2026-12-13T12:23:55.0772872Z] [INFO] [CLIENT:VIEW:LIFECYCLE] Página inicializada (VIEW) | http://localhost:3000/view.html
+[2026-12-13T12:23:55.7246049Z] [INFO] [CLIENT:VIEW:LIFECYCLE] Página inicializada (VIEW) | http://localhost:3000/view.html

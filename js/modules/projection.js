@@ -1196,6 +1196,7 @@ function atualizarControlesVideoPainel(state) {
 
 function enviarComandoControleVideo(slideId, command, value) {
     var mudouSlide = (projecaoAtiva !== slideId);
+    var resolvedCmd = (mudouSlide && command === 'toggle') ? 'play' : command;
     if (mudouSlide) {
         projecaoAtiva = slideId;
         mudaProjecaoAtiva();
@@ -1206,7 +1207,7 @@ function enviarComandoControleVideo(slideId, command, value) {
         cmdId: ++videoControlCmdSeq,
         slideIndex: slideId,
         mediaId: mediaId,
-        command: command,
+        command: resolvedCmd,
         value: value
     };
     if (mudouSlide) {
@@ -1231,9 +1232,13 @@ function obterInfoSlideAtivo(slideIdx) {
         var itemCount = 0;
         if (item.type === "s") {
             if (typeof dados !== 'undefined' && dados && dados[item.folderId] && dados[item.folderId].songs && dados[item.folderId].songs[item.id]) {
-                var content = dados[item.folderId].songs[item.id].content || "";
-                var parsed = content.split("\n\n");
-                itemCount = parsed.length;
+                var sObj = dados[item.folderId].songs[item.id];
+                if (Array.isArray(sObj.slides) && sObj.slides.length > 0) {
+                    itemCount = sObj.slides.length;
+                } else {
+                    var content = sObj.content || "";
+                    itemCount = content ? content.split("\n\n").length : 1;
+                }
             }
         } else if (item.type === "b") {
             itemCount = Math.max(0, (item.to - item.from + 1));
@@ -1268,9 +1273,13 @@ function resolverNovoSlideAtivo(activeInfo) {
         var itemCount = 0;
         if (item.type === "s") {
             if (typeof dados !== 'undefined' && dados && dados[item.folderId] && dados[item.folderId].songs && dados[item.folderId].songs[item.id]) {
-                var content = dados[item.folderId].songs[item.id].content || "";
-                var parsed = content.split("\n\n");
-                itemCount = parsed.length;
+                var sObj2 = dados[item.folderId].songs[item.id];
+                if (Array.isArray(sObj2.slides) && sObj2.slides.length > 0) {
+                    itemCount = sObj2.slides.length;
+                } else {
+                    var content = sObj2.content || "";
+                    itemCount = content ? content.split("\n\n").length : 1;
+                }
             }
         } else if (item.type === "b") {
             itemCount = Math.max(0, (item.to - item.from + 1));
@@ -1317,6 +1326,10 @@ function generateLiveList(activeInfoPreset){
     window.slidesVersion = (window.slidesVersion || 0) + 1;
     var activeInfo = activeInfoPreset || (typeof obterInfoSlideAtivo === 'function' ? obterInfoSlideAtivo(projecaoAtiva) : null);
     var telaPadraoPainel = '<td>Tela Padrão</td><td></td>';
+    // Libera decodificadores de miniatura de vídeo antes de reconstruir a tabela
+    document.querySelectorAll('#livesongs video').forEach(function(v) {
+        try { v.pause(); v.removeAttribute('src'); } catch(e){}
+    });
     $("#livesongs tbody").html(""); 
     $('#livesongs tbody').append('<tr data-id="0">'+telaPadraoPainel+'</tr>');
     viewSlides="<section"+getBackgroundForSection(1)+telaPadrao;
@@ -1328,17 +1341,65 @@ function generateLiveList(activeInfoPreset){
                 console.warn("Louvor órfão ou inválido ignorado na fila de projeção:", item);
                 return; // Ignora item órfão ou inválido
             }
-            var parsed = dados[item.folderId].songs[item.id].content.split("\n\n");
-            $.each(parsed, function(j, estrofe) { 
-                var estrofeEsp = estrofe.replace(/\n/g, "<br>");
-                $('#livesongs tbody').append('<tr data-id="'+f+'"><td>'+dados[item.folderId].songs[item.id].title+'</td><td>'+estrofeEsp+'</td></tr>');
+            var songObj = dados[item.folderId].songs[item.id];
+            if (!Array.isArray(songObj.slides) && !songObj.content) {
+                $('#livesongs tbody').append('<tr data-id="'+f+'"><td>'+songObj.title+'</td><td><em>Carregando slides...</em></td></tr>');
+                $("#projections tbody tr[data-id='"+i+"'] td:first-child").attr("data-goto", f);
+                viewSlides+="<section"+getBackgroundForSection(2)+">\n<p>Carregando...</p>\n</section>\n";
+                f++;
+                if (!songObj._loadingSlides && typeof HymnDB !== 'undefined') {
+                    songObj._loadingSlides = true;
+                    HymnDB.ensureSongLoaded(songObj).then(function() {
+                        songObj._loadingSlides = false;
+                        if (typeof reloadProjectionList === 'function') reloadProjectionList();
+                    });
+                }
+                $('#livesongs tbody').append('<tr data-id="'+f+'">'+telaPadraoPainel+'</tr>');
+                f++;
+                viewSlides+="<section"+getBackgroundForSection(1)+telaPadrao;
+                return;
+            }
+
+            var slidesArr = Array.isArray(songObj.slides)
+                ? songObj.slides
+                : songObj.content.split("\n\n").map(function(estrofe) {
+                    return { role: 'verse', label: '', rawText: estrofe.replace(/<[^>]+>/g, ''), renderedHtml: estrofe.replace(/\n/g, '<br>'), annotations: [], _legacyRaw: estrofe };
+                });
+
+            var cssEscTitle = function(str) {
+                return String(str || '').replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+            };
+
+            $.each(slidesArr, function(j, slideObj) { 
+                var hasStructured = Array.isArray(songObj.slides);
+                var innerHtml = hasStructured
+                    ? (slideObj.renderedHtml || (typeof construirHtmlSlideEstruturado === 'function' ? construirHtmlSlideEstruturado(slideObj) : ''))
+                    : slideObj._legacyRaw.replace(/\n/g, "<br>");
+
+                // Conteúdo legível para a lista Ao Vivo (#livesongs) com tags visuais de gráficos/papel
+                var textoPainel = hasStructured
+                    ? String(slideObj.rawText || '').replace(/\n/g, '<br>')
+                    : slideObj._legacyRaw.replace(/\n/g, '<br>');
+                var badgesHtml = '';
+                if (slideObj.role === 'chorus' && !/^CORO\b/i.test(String(slideObj.rawText || ''))) {
+                    badgesHtml += '<span class="badge badge-warning text-dark mr-1">CORO</span>';
+                } else if (slideObj.role === 'final' && !/^FINAL\b/i.test(String(slideObj.rawText || ''))) {
+                    badgesHtml += '<span class="badge badge-danger mr-1">FINAL</span>';
+                }
+                if (Array.isArray(slideObj.annotations) && slideObj.annotations.length > 0) {
+                    slideObj.annotations.forEach(function(ann) {
+                        badgesHtml += '<span class="badge badge-info mr-1">} ' + String(ann.label || ann.kind || 'BIS').toUpperCase() + '</span>';
+                    });
+                }
+                $('#livesongs tbody').append('<tr data-id="'+f+'"><td>'+songObj.title+'</td><td>'+badgesHtml + textoPainel+'</td></tr>');
                 
                 // Normaliza contagem de caracteres sem tags litúrgicas para não diminuir indevidamente a fonte
-                var textoLimpo = estrofe.replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ').trim();
+                var basePlain = slideObj.rawText !== undefined ? String(slideObj.rawText) : String(slideObj._legacyRaw || '');
+                var textoLimpo = basePlain.replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ').trim();
                 var textoSemRotulos = textoLimpo.replace(/^(CORO|FINAL:?|REFRÃO:?)\s*/i, '').trim();
                 let charCount = textoSemRotulos.length;
 
-                var linhasVisiveis = estrofe.split(/\r?\n|<br\s*\/?>/i).filter(l => l.replace(/<[^>]+>/g, '').trim().length > 0);
+                var linhasVisiveis = basePlain.split(/\r?\n|<br\s*\/?>/i).filter(function(l) { return l.replace(/<[^>]+>/g, '').trim().length > 0; });
                 let totalLinhas = linhasVisiveis.length;
 
                 let fontSizePercent = 100;
@@ -1347,22 +1408,28 @@ function generateLiveList(activeInfoPreset){
                 else if (charCount > 200 || totalLinhas >= 6) fontSizePercent = 94;
                 else fontSizePercent = 100;
                 
-                var estrofeFormatada = `<div class="verse-container" style="font-size: ${fontSizePercent}%; height: 100%; display: flex; flex-direction: column; justify-content: center; align-items: center; text-align: center; width: 100%;"><div class="verse-text" style="max-width: 95%; line-height: 1.25;">${estrofeEsp}</div></div>`;
+                var estrofeFormatada;
+                if (hasStructured && innerHtml.indexOf('verse-container') !== -1) {
+                    estrofeFormatada = innerHtml.replace('<div class="verse-container">', `<div class="verse-container" style="font-size: ${fontSizePercent}%; height: 100%; display: flex; flex-direction: column; justify-content: center; align-items: center; text-align: center; width: 100%;">`);
+                } else {
+                    estrofeFormatada = `<div class="verse-container" style="font-size: ${fontSizePercent}%; height: 100%; display: flex; flex-direction: column; justify-content: center; align-items: center; text-align: center; width: 100%;"><div class="verse-text" style="max-width: 95%; line-height: 1.25;">${innerHtml}</div></div>`;
+                }
 
                 var fimState = "";
                 var fimStyle = "";
-                if(j+1 == parsed.length){
+                if(j+1 == slidesArr.length){
                     fimState = " showfim";
                     fimStyle = "<style>.showfim footer{ display: block; }</style>\n" 
                 } 
                 if(j == 0){
-                    if(dados[item.folderId].songs[item.id].title.length > 32){
-                        var titulodividido = dados[item.folderId].songs[item.id].title.split(" ");
+                    if(songObj.title.length > 32){
+                        var titulodividido = songObj.title.split(" ");
                         var indexDivision = Math.round(titulodividido.length/2);
-                        var nome = dados[item.folderId].songs[item.id].title.replace(titulodividido[indexDivision],titulodividido[indexDivision]+"<br>");
-                        viewSlides+="<section"+getBackgroundForSection(2)+" data-state=\"showtitle"+item.folderId+"_"+item.id+fimState+"\">\n<style>\n.showtitle"+item.folderId+"_"+item.id+" header.winetitle2 #titulo:before { content: \""+nome.split("<br>")[0]+"\"; }\n.showtitle"+item.folderId+"_"+item.id+" header.winetitle2 #titulo:after { content: \""+nome.split("<br>")[1]+"\"; }\n.showtitle"+item.folderId+"_"+item.id+" header.winetitle2{ display: table; }\n.showtitle"+item.folderId+"_"+item.id+" header.winetitle2 #titulo{ display: table; }\n.showtitle"+item.folderId+"_"+item.id+" header.winetitle2 #logo{ display: table; }</style>\n"+fimStyle; 
+                        var part1 = cssEscTitle(titulodividido.slice(0, indexDivision + 1).join(" "));
+                        var part2 = cssEscTitle(titulodividido.slice(indexDivision + 1).join(" "));
+                        viewSlides+="<section"+getBackgroundForSection(2)+" data-state=\"showtitle"+item.folderId+"_"+item.id+fimState+"\">\n<style>\n.showtitle"+item.folderId+"_"+item.id+" header.winetitle2 #titulo:before { content: \""+part1+"\"; }\n.showtitle"+item.folderId+"_"+item.id+" header.winetitle2 #titulo:after { content: \""+part2+"\"; }\n.showtitle"+item.folderId+"_"+item.id+" header.winetitle2{ display: table; }\n.showtitle"+item.folderId+"_"+item.id+" header.winetitle2 #titulo{ display: table; }\n.showtitle"+item.folderId+"_"+item.id+" header.winetitle2 #logo{ display: table; }</style>\n"+fimStyle; 
                     } else {
-                        viewSlides+="<section"+getBackgroundForSection(2)+" data-state=\"showtitle"+item.folderId+"_"+item.id+fimState+"\">\n<style>\n.showtitle"+item.folderId+"_"+item.id+" header.winetitle #titulo:after { content: \""+dados[item.folderId].songs[item.id].title+"\"; }\n.showtitle"+item.folderId+"_"+item.id+" header.winetitle{ display: table; }\n.showtitle"+item.folderId+"_"+item.id+" header.winetitle #logo{ display: table; }</style>\n"+fimStyle;
+                        viewSlides+="<section"+getBackgroundForSection(2)+" data-state=\"showtitle"+item.folderId+"_"+item.id+fimState+"\">\n<style>\n.showtitle"+item.folderId+"_"+item.id+" header.winetitle #titulo:after { content: \""+cssEscTitle(songObj.title)+"\"; }\n.showtitle"+item.folderId+"_"+item.id+" header.winetitle{ display: table; }\n.showtitle"+item.folderId+"_"+item.id+" header.winetitle #logo{ display: table; }</style>\n"+fimStyle;
                     } 
                     $("#projections tbody tr[data-id='"+i+"'] td:first-child").attr("data-goto", f);
                 } else {
@@ -1418,10 +1485,24 @@ function generateLiveList(activeInfoPreset){
             var attrName = escAttr(fileName);
             var attrSrc = escAttr(mediaSrc);
 
+            if (!mediaSrc && media && !media._resolvingMediaUrl && typeof resolverUrlMidia === 'function') {
+                media._resolvingMediaUrl = true;
+                (function(mRef) {
+                    resolverUrlMidia(mRef).then(function(resolvedU) {
+                        mRef._resolvingMediaUrl = false;
+                        if (resolvedU && resolvedU !== mediaSrc) {
+                            mRef.src = resolvedU;
+                            if (typeof generateLiveList === 'function') generateLiveList(activeInfo);
+                        }
+                    }).catch(function() { mRef._resolvingMediaUrl = false; });
+                })(media);
+            }
+
             if (isVid) {
+                var videoSrcAttr = attrSrc ? (' src="' + attrSrc + '"') : '';
                 var controlsHtml =
                     '<div class="d-flex align-items-center" style="gap: 10px;">' +
-                        '<video class="thumb-video-preview" style="max-height: 70px; max-width: 120px; min-width: 90px; object-fit: contain; border-radius: 4px; background: #000;" src="'+attrSrc+'" muted preload="metadata"></video>' +
+                        '<video class="thumb-video-preview" style="max-height: 70px; max-width: 120px; min-width: 90px; object-fit: contain; border-radius: 4px; background: #000;"' + videoSrcAttr + ' muted preload="metadata"></video>' +
                         '<div class="video-ctrl-box flex-grow-1" data-slide-id="'+f+'" data-media-id="'+attrId+'" style="min-width: 210px;">' +
                             '<div class="d-flex align-items-center flex-wrap mb-1" style="gap: 4px;">' +
                                 '<button type="button" class="btn btn-sm btn-primary btn-vid-toggle" title="Reproduzir"><i class="fas fa-play"></i></button>' +

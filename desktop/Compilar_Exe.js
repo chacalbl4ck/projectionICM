@@ -94,6 +94,7 @@ try {
         '/reference:' + path.join(fwDir, 'System.Drawing.dll'),
         '/reference:' + path.join(fwDir, 'System.Windows.Forms.dll'),
         '/reference:' + path.join(fwDir, 'System.Web.Extensions.dll'),
+        '/reference:' + path.join(fwDir, 'System.Xml.dll'),
         '/reference:' + path.join(fwDir, 'System.IO.Compression.dll'),
         '/reference:' + path.join(fwDir, 'System.IO.Compression.FileSystem.dll'),
         '/out:' + outExe,

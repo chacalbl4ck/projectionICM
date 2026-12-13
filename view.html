@@ -459,7 +459,7 @@
     }       
 
     function changeBg(fileURL) {
-      document.body.style.backgroundImage = "url(" + fileURL + ")";
+      document.body.style.backgroundImage = 'url("' + fileURL + '")';
     }
 
     function changeTheme(name){
@@ -1037,7 +1037,11 @@
         } else if (fileName && !el.dataset.fallbackRelApplied) {
           el.dataset.fallbackRelApplied = "true";
           var isVid = (el.tagName === 'VIDEO');
-          el.src = (isVid ? 'videos/' : 'imagens/') + encodeURIComponent(fileName);
+          var relTarget = (isVid ? 'videos/' : 'imagens/') + encodeURIComponent(fileName);
+          var curSrc = el.getAttribute('src') || '';
+          if (curSrc !== relTarget && curSrc.indexOf(relTarget) === -1) {
+            el.src = relTarget;
+          }
         }
       };
 

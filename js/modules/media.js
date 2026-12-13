@@ -259,6 +259,33 @@ async function obterBlobAssincronoParaTelao(mediaId, fileName) {
         }
     }
 
+    // Procura nas pastas automáticas (vídeos e imagens) por File ou FileSystemFileHandle
+    var autoLists = [autoVideosFiles || [], autoImagensFiles || []];
+    for (var li = 0; li < autoLists.length; li++) {
+        var list = autoLists[li];
+        for (var ai = 0; ai < list.length; ai++) {
+            var av = list[ai];
+            if (!av) continue;
+            if ((lookupId && av.id === lookupId) || (lookupName && av.fileName === lookupName)) {
+                var aName = av.fileName || lookupName;
+                var aId = av.id || lookupId;
+                if (av.file && (av.file instanceof Blob || av.file instanceof File)) {
+                    var tbAuto = garantirBlobComMimeType(av.file, aName);
+                    if (aId) rawBlobsCache[aId] = tbAuto;
+                    return tbAuto;
+                }
+                if (av.fileHandle && typeof av.fileHandle.getFile === 'function') {
+                    try {
+                        var af = await av.fileHandle.getFile();
+                        var tbAuto2 = garantirBlobComMimeType(af, aName);
+                        if (aId) rawBlobsCache[aId] = tbAuto2;
+                        return tbAuto2;
+                    } catch(e){}
+                }
+            }
+        }
+    }
+
     if (lookupId) {
         try {
             await MediaDB.init();
@@ -321,10 +348,25 @@ async function resolverUrlMidia(mediaItem) {
         fileObj = rawBlobsCache[mediaItem.id];
     }
 
-    // 3. Se temos handle nativo de arquivo (FileSystemFileHandle)
-    if (!fileObj && mediaItem.fileHandle && typeof mediaItem.fileHandle.getFile === 'function') {
+    // 3. Se temos handle nativo de arquivo (FileSystemFileHandle) ou referência atualizada nas pastas automáticas
+    var handleToRead = mediaItem.fileHandle;
+    if (!handleToRead && mediaItem.isAutoFolder) {
+        var autoPool = isVid ? (autoVideosFiles || []) : (autoImagensFiles || []);
+        for (var ai = 0; ai < autoPool.length; ai++) {
+            var cand = autoPool[ai];
+            if (cand && ((mediaItem.id && cand.id === mediaItem.id) || (fileName && cand.fileName === fileName))) {
+                if (cand.file) { fileObj = cand.file; break; }
+                if (cand.fileHandle) {
+                    handleToRead = cand.fileHandle;
+                    mediaItem.fileHandle = cand.fileHandle;
+                    break;
+                }
+            }
+        }
+    }
+    if (!fileObj && handleToRead && typeof handleToRead.getFile === 'function') {
         try {
-            fileObj = await mediaItem.fileHandle.getFile();
+            fileObj = await handleToRead.getFile();
         } catch (e) {
             console.warn("Handle de arquivo não acessível:", e);
         }
@@ -372,10 +414,23 @@ async function resolverUrlMidia(mediaItem) {
         return mediaItem.src;
     }
 
-    // 6. Fallback final: caminho relativo na pasta local do software
+    // 6. Fallback final: caminho relativo na pasta local do software (apenas se realmente existir no servidor)
     if (mediaItem.fileName) {
         var folder = (mediaItem.folder === 'imagens' || !isVid) ? 'imagens/' : 'videos/';
-        return folder + encodeURIComponent(mediaItem.fileName);
+        var relUrl = folder + encodeURIComponent(mediaItem.fileName);
+        if (typeof window !== 'undefined' && window.location && (window.location.protocol === 'http:' || window.location.protocol === 'https:') && typeof fetch === 'function') {
+            try {
+                var headResp = await fetch(relUrl, { method: 'HEAD', cache: 'no-store' });
+                if (headResp && headResp.ok) {
+                    mediaItem.src = relUrl;
+                    return relUrl;
+                }
+                return "";
+            } catch(e) {
+                return "";
+            }
+        }
+        return relUrl;
     }
 
     return mediaItem.src || mediaItem.image || "";
@@ -417,7 +472,11 @@ function resolverUrlMidiaSync(mediaItem) {
         return mediaItem.src;
     }
 
-    // 4. Fallback para caminho relativo
+    // 4. Itens locais/pastas automáticas aguardam resolução assíncrona sem disparar 404 em /videos/
+    if (mediaItem.isLocalRef || mediaItem.isAutoFolder) {
+        return "";
+    }
+
     if (mediaItem.fileName) {
         var folder = (mediaItem.folder === 'imagens' || !isVid) ? 'imagens/' : 'videos/';
         return folder + encodeURIComponent(mediaItem.fileName);
@@ -425,6 +484,27 @@ function resolverUrlMidiaSync(mediaItem) {
 
     return mediaItem.src || mediaItem.image || "";
 }
+
+window.precisaReconectarPastaParaMidia = function(mediaItem) {
+    if (!mediaItem) return false;
+    var hasLiveSrc = !!(mediaItem.id && (mediaBlobUrls[mediaItem.id] || rawBlobsCache[mediaItem.id])) || !!mediaItem.file || !!mediaItem.fileHandle;
+    if (hasLiveSrc) return false;
+    return !!(mediaItem.isAutoFolder && (dirHandleVideos || dirHandleImagens || dirHandleSoftware));
+};
+
+window.obterItemMidiaAtualizado = function(mediaId, fileName, isVidHint) {
+    var lists = isVidHint === true ? [autoVideosFiles] : (isVidHint === false ? [autoImagensFiles] : [autoVideosFiles, autoImagensFiles]);
+    for (var li = 0; li < lists.length; li++) {
+        var arr = lists[li] || [];
+        for (var i = 0; i < arr.length; i++) {
+            var it = arr[i];
+            if (it && ((mediaId && it.id === mediaId) || (fileName && it.fileName === fileName))) {
+                return it;
+            }
+        }
+    }
+    return null;
+};
 
 function salvarMetadadosPastasAuto() {
     try {
@@ -531,26 +611,6 @@ async function vincularPastaSoftware(forcarEscolha) {
             } catch(e) { }
 
             salvarMetadadosPastasAuto();
-
-            // Vincula automaticamente data.json caso esteja presente
-            if (!fileHandle) {
-                try {
-                    var autoJson = null;
-                    try {
-                        var dataSub = await dir.getDirectoryHandle('data');
-                        autoJson = await dataSub.getFileHandle('data.json');
-                    } catch(e) {
-                        autoJson = await dir.getFileHandle('data.json');
-                    }
-                    if (autoJson) {
-                        fileHandle = autoJson;
-                        await MediaDB.save("app_linked_file_handle", fileHandle);
-                        atualizarIndicadorVinculo();
-                        marcarAlteracoesPendentes(false, true);
-                    }
-                } catch(e){}
-            }
-
             atualizarIndicadorPastasAuto();
             await escanearPastasAutomaticas();
         }
@@ -983,6 +1043,22 @@ async function escanearPastasAutomaticas() {
         var permMudou = (prevPermV !== autoFolderPermVideos || prevPermI !== autoFolderPermImagens || prevPermS !== autoFolderPermSoftware);
 
         if (mudou || permMudou) {
+            // Atualiza handles de mídias já presentes na fila de projeção após reconexão da pasta
+            if (typeof projecao !== 'undefined' && Array.isArray(projecao)) {
+                var atualizouFila = false;
+                projecao.forEach(function(pItem) {
+                    if (pItem && pItem.type === 'i' && pItem.mediaItem && pItem.mediaItem.isAutoFolder) {
+                        var fresh = window.obterItemMidiaAtualizado(pItem.mediaItem.id, pItem.mediaItem.fileName, pItem.mediaItem.type === 'video');
+                        if (fresh && fresh.fileHandle && !pItem.mediaItem.fileHandle) {
+                            pItem.mediaItem = fresh;
+                            atualizouFila = true;
+                        }
+                    }
+                });
+                if (atualizouFila && typeof reloadProjectionList === 'function') {
+                    reloadProjectionList();
+                }
+            }
             renderizarItensPastasAutomaticas();
             if (mudou && typeof window.filtrarArvoreSemReabrir === 'function') {
                 window.filtrarArvoreSemReabrir();
@@ -1320,8 +1396,9 @@ $(document).ready(function() {
         if (targetFolderId >= 0 && dados[targetFolderId]) {
             if (!dados[targetFolderId].media) dados[targetFolderId].media = [];
             dados[targetFolderId].media.push(mediaObj);
-            try { localStorage.setItem('data', JSON.stringify(sanitizarDadosParaJson(dados))); } catch(err){}
-            salvarDiretoNoDisco();
+            if (typeof window.salvarAssetsPastaNoBanco === 'function') {
+                window.salvarAssetsPastaNoBanco(dados[targetFolderId]);
+            }
         } else {
             imagens.push(mediaObj);
             try {

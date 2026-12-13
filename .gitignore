@@ -2,6 +2,10 @@
 RELATORIO_ENGENHARIA_REVERSA.md
 docs/ENGENHARIA_REVERSA.md
 
+# Apresentações PPTX da coletânea (os louvores compilados residem em data/coletanea.db)
+*.pptx
+*.PPTX
+
 # Pacotes compactados locais (mantendo ProjecaoICM.exe e fontes intactos)
 *.rar
 *.zip

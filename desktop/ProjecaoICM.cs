@@ -1,5 +1,5 @@
 // =====================================================================
-// Projeção ICM v2.3 - Executável Desktop Autônomo (Servidor HTTP/SSE + UI Tray)
+// Projeção ICM v3.0 - Executável Desktop Autônomo (Servidor HTTP/SSE + UI Tray)
 // =====================================================================
 using System;
 using System.Collections.Generic;
@@ -19,14 +19,15 @@ using System.Text.RegularExpressions;
 using System.Threading;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
+using System.Xml;
 using Microsoft.Win32;
 
 [assembly: AssemblyTitle("Projeção ICM")]
 [assembly: AssemblyDescription("Sistema de Projeção e Transmissão Litúrgica - Igreja Cristã Maranata")]
 [assembly: AssemblyProduct("Projeção ICM HTML5")]
 [assembly: AssemblyCompany("ICM - Leopoldina / MG")]
-[assembly: AssemblyVersion("2.3.0.0")]
-[assembly: AssemblyFileVersion("2.3.0.0")]
+[assembly: AssemblyVersion("3.0.0.0")]
+[assembly: AssemblyFileVersion("3.0.0.0")]
 
 namespace ProjecaoICMDesktop
 {
@@ -146,7 +147,7 @@ namespace ProjecaoICMDesktop
 
         private static string BuildHeader(DateTime utcNow)
         {
-            return "# ===== PROJECAO ICM v2.3 - LOG DO SISTEMA =====\r\n" +
+            return "# ===== PROJECAO ICM v3.0 - LOG DO SISTEMA =====\r\n" +
                    "# LOG_CREATED_AT=" + utcNow.ToString("o") + "\r\n" +
                    "# RECYCLE_DAYS=5\r\n";
         }
@@ -294,6 +295,7 @@ namespace ProjecaoICMDesktop
             if (string.IsNullOrEmpty(norm) || norm.Contains("..")) return true;
             string lower = norm.ToLowerInvariant();
             if (lower == "data/data.json") return true;
+            if (lower == "data/coletanea.db") return false; // tratado via MergeIncomingDatabase com preservação de edições do usuário
             if (lower == "projecao_icm_log.txt") return true;
             if (lower == ".update_version.json") return true;
             if (lower == "server_settings.json") return true;
@@ -307,7 +309,7 @@ namespace ProjecaoICMDesktop
         {
             HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
             req.Method = "GET";
-            req.UserAgent = "ProjecaoICM-Updater/2.3";
+            req.UserAgent = "ProjecaoICM-Updater/3.0";
             req.Accept = string.IsNullOrEmpty(acceptHeader) ? "application/vnd.github+json" : acceptHeader;
             req.Timeout = 20000;
             req.AllowAutoRedirect = true;
@@ -421,10 +423,18 @@ namespace ProjecaoICMDesktop
                         if (!Directory.Exists(parent)) Directory.CreateDirectory(parent);
 
                         bool isRunningExe = string.Equals(rel, selfExeName, StringComparison.OrdinalIgnoreCase);
-                        string writeTarget = isRunningExe ? (destPath + ".new") : destPath;
+                        bool isSqliteDb = string.Equals(rel.Replace('\\', '/'), "data/coletanea.db", StringComparison.OrdinalIgnoreCase);
+                        string writeTarget = isRunningExe
+                            ? (destPath + ".new")
+                            : (isSqliteDb && File.Exists(destPath) ? (destPath + ".incoming") : destPath);
                         try
                         {
                             entry.ExtractToFile(writeTarget, true);
+                            if (isSqliteDb && File.Exists(destPath + ".incoming"))
+                            {
+                                SqliteHymnRepository.MergeIncomingDatabase(destPath, destPath + ".incoming", logger);
+                                try { File.Delete(destPath + ".incoming"); } catch { }
+                            }
                             updatedCount++;
                             if (isRunningExe) swappedExe = true;
                         }
@@ -486,6 +496,1701 @@ namespace ProjecaoICMDesktop
             catch { }
         }
     }
+    public static class SqliteNative
+    {
+        public const int SQLITE_OK = 0;
+        public const int SQLITE_ROW = 100;
+        public const int SQLITE_DONE = 101;
+        public const int SQLITE_OPEN_READWRITE = 0x00000002;
+        public const int SQLITE_OPEN_CREATE = 0x00000004;
+
+        [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Winapi)]
+        public static extern int sqlite3_open_v2(IntPtr filenameUtf8, out IntPtr db, int flags, IntPtr vfs);
+
+        [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Winapi)]
+        public static extern int sqlite3_close_v2(IntPtr db);
+
+        [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Winapi)]
+        public static extern int sqlite3_busy_timeout(IntPtr db, int ms);
+
+        [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Winapi)]
+        public static extern IntPtr sqlite3_errmsg(IntPtr db);
+
+        [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Winapi)]
+        public static extern int sqlite3_exec(IntPtr db, IntPtr sqlUtf8, IntPtr callback, IntPtr arg, out IntPtr errMsg);
+
+        [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Winapi)]
+        public static extern int sqlite3_prepare_v2(IntPtr db, IntPtr sqlUtf8, int nByte, out IntPtr stmt, out IntPtr tail);
+
+        [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Winapi)]
+        public static extern int sqlite3_step(IntPtr stmt);
+
+        [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Winapi)]
+        public static extern int sqlite3_finalize(IntPtr stmt);
+
+        [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Winapi)]
+        public static extern int sqlite3_bind_int64(IntPtr stmt, int idx, long val);
+
+        [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Winapi)]
+        public static extern int sqlite3_bind_int(IntPtr stmt, int idx, int val);
+
+        [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Winapi)]
+        public static extern int sqlite3_bind_text(IntPtr stmt, int idx, IntPtr valUtf8, int nBytes, IntPtr destructor);
+
+        [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Winapi)]
+        public static extern long sqlite3_last_insert_rowid(IntPtr db);
+
+        [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Winapi)]
+        public static extern long sqlite3_column_int64(IntPtr stmt, int col);
+
+        [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Winapi)]
+        public static extern int sqlite3_column_int(IntPtr stmt, int col);
+
+        [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Winapi)]
+        public static extern IntPtr sqlite3_column_text(IntPtr stmt, int col);
+
+        [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Winapi)]
+        public static extern int sqlite3_column_bytes(IntPtr stmt, int col);
+
+        [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Winapi)]
+        public static extern void sqlite3_free(IntPtr ptr);
+
+        public static IntPtr AllocUtf8(string s)
+        {
+            byte[] bytes = Encoding.UTF8.GetBytes(s ?? "");
+            IntPtr ptr = Marshal.AllocHGlobal(bytes.Length + 1);
+            if (bytes.Length > 0) Marshal.Copy(bytes, 0, ptr, bytes.Length);
+            Marshal.WriteByte(ptr, bytes.Length, 0);
+            return ptr;
+        }
+
+        public static IntPtr AllocUtf8WithLen(string s, out int byteLen)
+        {
+            byte[] bytes = Encoding.UTF8.GetBytes(s ?? "");
+            byteLen = bytes.Length;
+            IntPtr ptr = Marshal.AllocHGlobal(bytes.Length + 1);
+            if (bytes.Length > 0) Marshal.Copy(bytes, 0, ptr, bytes.Length);
+            Marshal.WriteByte(ptr, bytes.Length, 0);
+            return ptr;
+        }
+
+        public static string ReadUtf8Column(IntPtr stmt, int col)
+        {
+            IntPtr p = sqlite3_column_text(stmt, col);
+            if (p == IntPtr.Zero) return "";
+            int n = sqlite3_column_bytes(stmt, col);
+            if (n <= 0) return "";
+            byte[] buf = new byte[n];
+            Marshal.Copy(p, buf, 0, n);
+            return Encoding.UTF8.GetString(buf);
+        }
+
+        public static string ReadUtf8Ptr(IntPtr p)
+        {
+            if (p == IntPtr.Zero) return "";
+            int len = 0;
+            while (Marshal.ReadByte(p, len) != 0) len++;
+            if (len == 0) return "";
+            byte[] buf = new byte[len];
+            Marshal.Copy(p, buf, 0, len);
+            return Encoding.UTF8.GetString(buf);
+        }
+    }
+
+    public class SqliteHymnRepository
+    {
+        private readonly string _dbPath;
+        private readonly object _dbSync = new object();
+
+        public SqliteHymnRepository(string rootDir)
+        {
+            _dbPath = Path.Combine(Path.GetFullPath(rootDir), "data", "coletanea.db");
+            EnsureSchema();
+        }
+
+        public string DbPath { get { return _dbPath; } }
+
+        private IntPtr OpenDb()
+        {
+            string dir = Path.GetDirectoryName(_dbPath);
+            if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir)) Directory.CreateDirectory(dir);
+            IntPtr pPath = SqliteNative.AllocUtf8(_dbPath);
+            IntPtr db;
+            try
+            {
+                int rc = SqliteNative.sqlite3_open_v2(pPath, out db, SqliteNative.SQLITE_OPEN_READWRITE | SqliteNative.SQLITE_OPEN_CREATE, IntPtr.Zero);
+                if (rc != SqliteNative.SQLITE_OK)
+                {
+                    string err = db != IntPtr.Zero ? SqliteNative.ReadUtf8Ptr(SqliteNative.sqlite3_errmsg(db)) : ("code " + rc);
+                    if (db != IntPtr.Zero) SqliteNative.sqlite3_close_v2(db);
+                    throw new Exception("Falha ao abrir SQLite (" + _dbPath + "): " + err);
+                }
+                SqliteNative.sqlite3_busy_timeout(db, 5000);
+                // Limita cache em RAM do SQLite para evitar crescimento desnecessário (~8 MB por conexão)
+                try { ExecSql(db, "PRAGMA cache_size = -8000; PRAGMA temp_store = MEMORY;"); } catch { }
+                return db;
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(pPath);
+            }
+        }
+
+        private static void ExecSql(IntPtr db, string sql)
+        {
+            IntPtr pSql = SqliteNative.AllocUtf8(sql);
+            IntPtr errPtr;
+            try
+            {
+                int rc = SqliteNative.sqlite3_exec(db, pSql, IntPtr.Zero, IntPtr.Zero, out errPtr);
+                if (rc != SqliteNative.SQLITE_OK)
+                {
+                    string msg = errPtr != IntPtr.Zero ? SqliteNative.ReadUtf8Ptr(errPtr) : ("rc=" + rc);
+                    if (errPtr != IntPtr.Zero) SqliteNative.sqlite3_free(errPtr);
+                    throw new Exception("SQLite error: " + msg);
+                }
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(pSql);
+            }
+        }
+
+        private static IntPtr Prepare(IntPtr db, string sql)
+        {
+            IntPtr pSql = SqliteNative.AllocUtf8(sql);
+            IntPtr stmt;
+            IntPtr tail;
+            try
+            {
+                int rc = SqliteNative.sqlite3_prepare_v2(db, pSql, -1, out stmt, out tail);
+                if (rc != SqliteNative.SQLITE_OK)
+                {
+                    string msg = SqliteNative.ReadUtf8Ptr(SqliteNative.sqlite3_errmsg(db));
+                    throw new Exception("SQLite prepare error: " + msg + " | SQL: " + sql);
+                }
+                return stmt;
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(pSql);
+            }
+        }
+
+        private static void BindUtf8(IntPtr stmt, int idx, string val, List<IntPtr> allocs)
+        {
+            int len;
+            IntPtr p = SqliteNative.AllocUtf8WithLen(val ?? "", out len);
+            allocs.Add(p);
+            SqliteNative.sqlite3_bind_text(stmt, idx, p, len, IntPtr.Zero);
+        }
+
+        private static string NormalizeSearchText(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return "";
+            string formD = text.ToLowerInvariant().Normalize(NormalizationForm.FormD);
+            StringBuilder sb = new StringBuilder(formD.Length);
+            for (int i = 0; i < formD.Length; i++)
+            {
+                char ch = formD[i];
+                if (System.Globalization.CharUnicodeInfo.GetUnicodeCategory(ch) != System.Globalization.UnicodeCategory.NonSpacingMark)
+                    sb.Append(ch == 'ç' ? 'c' : ch);
+            }
+            string clean = Regex.Replace(sb.ToString(), @"[.,/#!$%\^&\*;:{}=\-_`~()\[\]""'?¿!¡]", " ");
+            return Regex.Replace(clean, @"\s+", " ").Trim();
+        }
+
+        public void EnsureSchema()
+        {
+            lock (_dbSync)
+            {
+                IntPtr db = OpenDb();
+                try
+                {
+                    ExecSql(db,
+                        "PRAGMA foreign_keys = ON;" +
+                        "CREATE TABLE IF NOT EXISTS app_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);" +
+                        "CREATE TABLE IF NOT EXISTS collections (" +
+                        "id INTEGER PRIMARY KEY AUTOINCREMENT, slug TEXT UNIQUE NOT NULL, name TEXT NOT NULL, edition TEXT, " +
+                        "is_primary INTEGER NOT NULL DEFAULT 0, sort_order INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL);" +
+                        "CREATE TABLE IF NOT EXISTS hymns (" +
+                        "id INTEGER PRIMARY KEY AUTOINCREMENT, collection_id INTEGER NOT NULL, uid TEXT UNIQUE NOT NULL, number TEXT, " +
+                        "title TEXT NOT NULL, norm_title TEXT NOT NULL, slide_count INTEGER NOT NULL DEFAULT 0, " +
+                        "has_chorus INTEGER NOT NULL DEFAULT 0, has_final INTEGER NOT NULL DEFAULT 0, has_repeats INTEGER NOT NULL DEFAULT 0, " +
+                        "is_custom_edited INTEGER NOT NULL DEFAULT 0, source TEXT NOT NULL DEFAULT 'system', sort_order INTEGER NOT NULL DEFAULT 0, " +
+                        "updated_at TEXT NOT NULL, FOREIGN KEY (collection_id) REFERENCES collections(id) ON DELETE CASCADE);" +
+                        "CREATE TABLE IF NOT EXISTS hymn_slides (" +
+                        "id INTEGER PRIMARY KEY AUTOINCREMENT, hymn_id INTEGER NOT NULL, slide_index INTEGER NOT NULL, " +
+                        "slide_role TEXT NOT NULL DEFAULT 'verse', slide_label TEXT, raw_text TEXT NOT NULL, " +
+                        "rendered_html TEXT NOT NULL, annotations_json TEXT NOT NULL DEFAULT '[]', updated_at TEXT NOT NULL, " +
+                        "FOREIGN KEY (hymn_id) REFERENCES hymns(id) ON DELETE CASCADE);" +
+                        "CREATE TABLE IF NOT EXISTS collection_assets (" +
+                        "id INTEGER PRIMARY KEY AUTOINCREMENT, collection_id INTEGER NOT NULL, asset_type TEXT NOT NULL, " +
+                        "name TEXT NOT NULL, payload_json TEXT NOT NULL, sort_order INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL, " +
+                        "FOREIGN KEY (collection_id) REFERENCES collections(id) ON DELETE CASCADE);" +
+                        "CREATE INDEX IF NOT EXISTS idx_hymns_collection_order ON hymns(collection_id, sort_order);" +
+                        "CREATE INDEX IF NOT EXISTS idx_hymns_norm_title ON hymns(norm_title);" +
+                        "CREATE INDEX IF NOT EXISTS idx_hymns_number ON hymns(number);" +
+                        "CREATE INDEX IF NOT EXISTS idx_slides_hymn_order ON hymn_slides(hymn_id, slide_index);"
+                    );
+
+                    // Limpeza única v3.0: remove coletâneas legadas mantendo somente Coletânea 2027 e pastas criadas pelo usuário
+                    bool cleanedV3 = false;
+                    IntPtr stChk = Prepare(db, "SELECT value FROM app_meta WHERE key = 'cleaned_legacy_v3' LIMIT 1");
+                    try
+                    {
+                        if (SqliteNative.sqlite3_step(stChk) == SqliteNative.SQLITE_ROW)
+                            cleanedV3 = (SqliteNative.ReadUtf8Column(stChk, 0) == "1");
+                    }
+                    finally { SqliteNative.sqlite3_finalize(stChk); }
+
+                    if (!cleanedV3)
+                    {
+                        ExecSql(db,
+                            "DELETE FROM collections WHERE slug IN ('coletanea-2018', 'cia-2018', 'avulsos-2018', 'coletanea-antiga') AND is_primary = 0;" +
+                            "INSERT OR REPLACE INTO app_meta (key, value) VALUES ('cleaned_legacy_v3', '1');" +
+                            "INSERT OR REPLACE INTO app_meta (key, value) VALUES ('schema_version', '2');"
+                        );
+                        try { ExecSql(db, "VACUUM;"); } catch { }
+                    }
+                }
+                finally
+                {
+                    SqliteNative.sqlite3_close_v2(db);
+                }
+            }
+        }
+
+        private static JavaScriptSerializer CreateSerializer()
+        {
+            JavaScriptSerializer js = new JavaScriptSerializer();
+            js.MaxJsonLength = 32 * 1024 * 1024;
+            return js;
+        }
+
+        public Dictionary<string, object> GetCatalog(bool includeSlides)
+        {
+            lock (_dbSync)
+            {
+                IntPtr db = OpenDb();
+                JavaScriptSerializer js = CreateSerializer();
+                try
+                {
+                    Dictionary<string, string> meta = new Dictionary<string, string>();
+                    IntPtr stMeta = Prepare(db, "SELECT key, value FROM app_meta");
+                    try
+                    {
+                        while (SqliteNative.sqlite3_step(stMeta) == SqliteNative.SQLITE_ROW)
+                            meta[SqliteNative.ReadUtf8Column(stMeta, 0)] = SqliteNative.ReadUtf8Column(stMeta, 1);
+                    }
+                    finally { SqliteNative.sqlite3_finalize(stMeta); }
+
+                    List<Dictionary<string, object>> collections = new List<Dictionary<string, object>>();
+                    Dictionary<long, Dictionary<string, object>> colMap = new Dictionary<long, Dictionary<string, object>>();
+
+                    IntPtr stCol = Prepare(db, "SELECT id, slug, name, edition, is_primary, sort_order FROM collections ORDER BY is_primary DESC, sort_order ASC, id ASC");
+                    try
+                    {
+                        while (SqliteNative.sqlite3_step(stCol) == SqliteNative.SQLITE_ROW)
+                        {
+                            long cid = SqliteNative.sqlite3_column_int64(stCol, 0);
+                            Dictionary<string, object> cObj = new Dictionary<string, object>
+                            {
+                                { "id", cid },
+                                { "slug", SqliteNative.ReadUtf8Column(stCol, 1) },
+                                { "name", SqliteNative.ReadUtf8Column(stCol, 2) },
+                                { "edition", SqliteNative.ReadUtf8Column(stCol, 3) },
+                                { "isPrimary", SqliteNative.sqlite3_column_int(stCol, 4) != 0 },
+                                { "sortOrder", SqliteNative.sqlite3_column_int(stCol, 5) },
+                                { "songs", new List<Dictionary<string, object>>() },
+                                { "media", new List<object>() },
+                                { "warnings", new List<object>() }
+                            };
+                            collections.Add(cObj);
+                            colMap[cid] = cObj;
+                        }
+                    }
+                    finally { SqliteNative.sqlite3_finalize(stCol); }
+
+                    Dictionary<long, Dictionary<string, object>> hymnMap = new Dictionary<long, Dictionary<string, object>>();
+                    IntPtr stHymn = Prepare(db, "SELECT id, collection_id, uid, number, title, slide_count, has_chorus, has_final, has_repeats, is_custom_edited, source FROM hymns ORDER BY collection_id ASC, sort_order ASC, id ASC");
+                    try
+                    {
+                        while (SqliteNative.sqlite3_step(stHymn) == SqliteNative.SQLITE_ROW)
+                        {
+                            long hid = SqliteNative.sqlite3_column_int64(stHymn, 0);
+                            long cid = SqliteNative.sqlite3_column_int64(stHymn, 1);
+                            Dictionary<string, object> colObj;
+                            if (!colMap.TryGetValue(cid, out colObj)) continue;
+
+                            Dictionary<string, object> hObj = new Dictionary<string, object>
+                            {
+                                { "id", hid },
+                                { "collectionId", cid },
+                                { "uid", SqliteNative.ReadUtf8Column(stHymn, 2) },
+                                { "number", SqliteNative.ReadUtf8Column(stHymn, 3) },
+                                { "title", SqliteNative.ReadUtf8Column(stHymn, 4) },
+                                { "slideCount", SqliteNative.sqlite3_column_int(stHymn, 5) },
+                                { "hasChorus", SqliteNative.sqlite3_column_int(stHymn, 6) != 0 },
+                                { "hasFinal", SqliteNative.sqlite3_column_int(stHymn, 7) != 0 },
+                                { "hasRepeats", SqliteNative.sqlite3_column_int(stHymn, 8) != 0 },
+                                { "isCustomEdited", SqliteNative.sqlite3_column_int(stHymn, 9) != 0 },
+                                { "source", SqliteNative.ReadUtf8Column(stHymn, 10) }
+                            };
+                            if (includeSlides)
+                            {
+                                hObj["slides"] = new List<Dictionary<string, object>>();
+                                hymnMap[hid] = hObj;
+                            }
+                            ((List<Dictionary<string, object>>)colObj["songs"]).Add(hObj);
+                        }
+                    }
+                    finally { SqliteNative.sqlite3_finalize(stHymn); }
+
+                    if (includeSlides)
+                    {
+                        IntPtr stSl = Prepare(db, "SELECT hymn_id, slide_index, slide_role, slide_label, raw_text, rendered_html, annotations_json FROM hymn_slides ORDER BY hymn_id ASC, slide_index ASC");
+                        try
+                        {
+                            while (SqliteNative.sqlite3_step(stSl) == SqliteNative.SQLITE_ROW)
+                            {
+                                long hid = SqliteNative.sqlite3_column_int64(stSl, 0);
+                                Dictionary<string, object> hObj;
+                                if (!hymnMap.TryGetValue(hid, out hObj)) continue;
+                                string annsRaw = SqliteNative.ReadUtf8Column(stSl, 6);
+                                object annsParsed;
+                                try { annsParsed = js.Deserialize<object>(string.IsNullOrEmpty(annsRaw) ? "[]" : annsRaw); }
+                                catch { annsParsed = new object[0]; }
+                                ((List<Dictionary<string, object>>)hObj["slides"]).Add(new Dictionary<string, object>
+                                {
+                                    { "slideIndex", SqliteNative.sqlite3_column_int(stSl, 1) },
+                                    { "role", SqliteNative.ReadUtf8Column(stSl, 2) },
+                                    { "label", SqliteNative.ReadUtf8Column(stSl, 3) },
+                                    { "rawText", SqliteNative.ReadUtf8Column(stSl, 4) },
+                                    { "renderedHtml", SqliteNative.ReadUtf8Column(stSl, 5) },
+                                    { "annotations", annsParsed }
+                                });
+                            }
+                        }
+                        finally { SqliteNative.sqlite3_finalize(stSl); }
+                    }
+
+                    IntPtr stAst = Prepare(db, "SELECT collection_id, asset_type, payload_json FROM collection_assets ORDER BY sort_order ASC, id ASC");
+                    try
+                    {
+                        while (SqliteNative.sqlite3_step(stAst) == SqliteNative.SQLITE_ROW)
+                        {
+                            long cid = SqliteNative.sqlite3_column_int64(stAst, 0);
+                            Dictionary<string, object> colObj;
+                            if (!colMap.TryGetValue(cid, out colObj)) continue;
+                            string aType = SqliteNative.ReadUtf8Column(stAst, 1);
+                            string payloadRaw = SqliteNative.ReadUtf8Column(stAst, 2);
+                            try
+                            {
+                                object parsed = js.Deserialize<object>(payloadRaw);
+                                if (aType == "warning") ((List<object>)colObj["warnings"]).Add(parsed);
+                                else ((List<object>)colObj["media"]).Add(parsed);
+                            }
+                            catch { }
+                        }
+                    }
+                    finally { SqliteNative.sqlite3_finalize(stAst); }
+
+                    return new Dictionary<string, object>
+                    {
+                        { "ok", true },
+                        { "schemaVersion", 1 },
+                        { "edition", meta.ContainsKey("edition") ? meta["edition"] : "2027" },
+                        { "meta", meta },
+                        { "collections", collections }
+                    };
+                }
+                finally
+                {
+                    SqliteNative.sqlite3_close_v2(db);
+                }
+            }
+        }
+
+        public Dictionary<string, object> GetHymn(long hymnId, string uid)
+        {
+            lock (_dbSync)
+            {
+                IntPtr db = OpenDb();
+                JavaScriptSerializer js = CreateSerializer();
+                List<IntPtr> allocs = new List<IntPtr>();
+                try
+                {
+                    string sql = hymnId > 0
+                        ? "SELECT id, collection_id, uid, number, title, slide_count, has_chorus, has_final, has_repeats, is_custom_edited, source FROM hymns WHERE id = ? LIMIT 1"
+                        : "SELECT id, collection_id, uid, number, title, slide_count, has_chorus, has_final, has_repeats, is_custom_edited, source FROM hymns WHERE uid = ? LIMIT 1";
+                    IntPtr st = Prepare(db, sql);
+                    Dictionary<string, object> hObj = null;
+                    long resolvedId = 0;
+                    try
+                    {
+                        if (hymnId > 0) SqliteNative.sqlite3_bind_int64(st, 1, hymnId);
+                        else BindUtf8(st, 1, uid ?? "", allocs);
+
+                        if (SqliteNative.sqlite3_step(st) == SqliteNative.SQLITE_ROW)
+                        {
+                            resolvedId = SqliteNative.sqlite3_column_int64(st, 0);
+                            hObj = new Dictionary<string, object>
+                            {
+                                { "id", resolvedId },
+                                { "collectionId", SqliteNative.sqlite3_column_int64(st, 1) },
+                                { "uid", SqliteNative.ReadUtf8Column(st, 2) },
+                                { "number", SqliteNative.ReadUtf8Column(st, 3) },
+                                { "title", SqliteNative.ReadUtf8Column(st, 4) },
+                                { "slideCount", SqliteNative.sqlite3_column_int(st, 5) },
+                                { "hasChorus", SqliteNative.sqlite3_column_int(st, 6) != 0 },
+                                { "hasFinal", SqliteNative.sqlite3_column_int(st, 7) != 0 },
+                                { "hasRepeats", SqliteNative.sqlite3_column_int(st, 8) != 0 },
+                                { "isCustomEdited", SqliteNative.sqlite3_column_int(st, 9) != 0 },
+                                { "source", SqliteNative.ReadUtf8Column(st, 10) }
+                            };
+                        }
+                    }
+                    finally { SqliteNative.sqlite3_finalize(st); }
+
+                    if (hObj == null) return null;
+
+                    List<Dictionary<string, object>> slides = new List<Dictionary<string, object>>();
+                    IntPtr stSl = Prepare(db, "SELECT id, slide_index, slide_role, slide_label, raw_text, rendered_html, annotations_json FROM hymn_slides WHERE hymn_id = ? ORDER BY slide_index ASC");
+                    try
+                    {
+                        SqliteNative.sqlite3_bind_int64(stSl, 1, resolvedId);
+                        while (SqliteNative.sqlite3_step(stSl) == SqliteNative.SQLITE_ROW)
+                        {
+                            string annsRaw = SqliteNative.ReadUtf8Column(stSl, 6);
+                            object annsParsed;
+                            try { annsParsed = js.Deserialize<object>(string.IsNullOrEmpty(annsRaw) ? "[]" : annsRaw); }
+                            catch { annsParsed = new object[0]; }
+                            slides.Add(new Dictionary<string, object>
+                            {
+                                { "id", SqliteNative.sqlite3_column_int64(stSl, 0) },
+                                { "slideIndex", SqliteNative.sqlite3_column_int(stSl, 1) },
+                                { "role", SqliteNative.ReadUtf8Column(stSl, 2) },
+                                { "label", SqliteNative.ReadUtf8Column(stSl, 3) },
+                                { "rawText", SqliteNative.ReadUtf8Column(stSl, 4) },
+                                { "renderedHtml", SqliteNative.ReadUtf8Column(stSl, 5) },
+                                { "annotations", annsParsed }
+                            });
+                        }
+                    }
+                    finally { SqliteNative.sqlite3_finalize(stSl); }
+
+                    hObj["slides"] = slides;
+                    return hObj;
+                }
+                finally
+                {
+                    foreach (IntPtr p in allocs) Marshal.FreeHGlobal(p);
+                    SqliteNative.sqlite3_close_v2(db);
+                }
+            }
+        }
+
+        public Dictionary<string, object> SaveHymn(Dictionary<string, object> payload)
+        {
+            long reqId = payload.ContainsKey("id") && payload["id"] != null ? Convert.ToInt64(payload["id"]) : 0;
+            long colId = payload.ContainsKey("collectionId") && payload["collectionId"] != null ? Convert.ToInt64(payload["collectionId"]) : 0;
+            string title = payload.ContainsKey("title") ? Convert.ToString(payload["title"]).Trim() : "";
+            if (string.IsNullOrEmpty(title)) throw new ArgumentException("Título inválido.");
+
+            string number = payload.ContainsKey("number") && payload["number"] != null ? Convert.ToString(payload["number"]).Trim() : "";
+            if (string.IsNullOrEmpty(number))
+            {
+                Match nm = Regex.Match(title, @"^0*(\d{1,4})\s*[–—\-]\s*");
+                if (nm.Success) number = nm.Groups[1].Value;
+            }
+            string uid = payload.ContainsKey("uid") && payload["uid"] != null ? Convert.ToString(payload["uid"]).Trim() : "";
+            string source = payload.ContainsKey("source") && payload["source"] != null ? Convert.ToString(payload["source"]) : "user";
+            bool markCustom = !(payload.ContainsKey("markCustom") && payload["markCustom"] is bool && !((bool)payload["markCustom"]));
+
+            object[] rawSlides = new object[0];
+            if (payload.ContainsKey("slides") && payload["slides"] is System.Collections.ArrayList)
+                rawSlides = ((System.Collections.ArrayList)payload["slides"]).ToArray();
+            else if (payload.ContainsKey("slides") && payload["slides"] is object[])
+                rawSlides = (object[])payload["slides"];
+
+            int hasChorus = 0, hasFinal = 0, hasRepeats = 0;
+            JavaScriptSerializer js = CreateSerializer();
+            List<Dictionary<string, object>> slidesNorm = new List<Dictionary<string, object>>();
+            for (int i = 0; i < rawSlides.Length; i++)
+            {
+                Dictionary<string, object> sd = rawSlides[i] as Dictionary<string, object>;
+                if (sd == null) continue;
+                string role = sd.ContainsKey("role") && sd["role"] != null ? Convert.ToString(sd["role"]) : "verse";
+                string label = sd.ContainsKey("label") && sd["label"] != null ? Convert.ToString(sd["label"]) : "";
+                string rawText = sd.ContainsKey("rawText") && sd["rawText"] != null ? Convert.ToString(sd["rawText"]) : "";
+                string renderedHtml = sd.ContainsKey("renderedHtml") && sd["renderedHtml"] != null ? Convert.ToString(sd["renderedHtml"]) : "";
+                string annsJson = "[]";
+                bool hasAnn = false;
+                if (sd.ContainsKey("annotations") && sd["annotations"] != null)
+                {
+                    annsJson = js.Serialize(sd["annotations"]);
+                    hasAnn = annsJson != "[]" && annsJson != "null";
+                }
+                if (role == "chorus") hasChorus = 1;
+                if (role == "final") hasFinal = 1;
+                if (hasAnn) hasRepeats = 1;
+                slidesNorm.Add(new Dictionary<string, object>
+                {
+                    { "role", role }, { "label", label }, { "rawText", rawText }, { "renderedHtml", renderedHtml }, { "annotationsJson", annsJson }
+                });
+            }
+
+            string now = DateTime.UtcNow.ToString("o");
+            string normTitle = NormalizeSearchText(title);
+            long savedId = 0;
+
+            lock (_dbSync)
+            {
+                IntPtr db = OpenDb();
+                List<IntPtr> allocs = new List<IntPtr>();
+                try
+                {
+                    ExecSql(db, "PRAGMA foreign_keys = ON; BEGIN IMMEDIATE;");
+                    if (reqId > 0)
+                    {
+                        IntPtr stUp = Prepare(db, "UPDATE hymns SET number = ?, title = ?, norm_title = ?, slide_count = ?, has_chorus = ?, has_final = ?, has_repeats = ?, is_custom_edited = CASE WHEN ? = 1 THEN 1 ELSE is_custom_edited END, updated_at = ? WHERE id = ?");
+                        try
+                        {
+                            BindUtf8(stUp, 1, number, allocs);
+                            BindUtf8(stUp, 2, title, allocs);
+                            BindUtf8(stUp, 3, normTitle, allocs);
+                            SqliteNative.sqlite3_bind_int(stUp, 4, slidesNorm.Count);
+                            SqliteNative.sqlite3_bind_int(stUp, 5, hasChorus);
+                            SqliteNative.sqlite3_bind_int(stUp, 6, hasFinal);
+                            SqliteNative.sqlite3_bind_int(stUp, 7, hasRepeats);
+                            SqliteNative.sqlite3_bind_int(stUp, 8, markCustom ? 1 : 0);
+                            BindUtf8(stUp, 9, now, allocs);
+                            SqliteNative.sqlite3_bind_int64(stUp, 10, reqId);
+                            int rc = SqliteNative.sqlite3_step(stUp);
+                            if (rc != SqliteNative.SQLITE_DONE) throw new Exception("Erro ao atualizar hino.");
+                        }
+                        finally { SqliteNative.sqlite3_finalize(stUp); }
+                        savedId = reqId;
+                    }
+                    else
+                    {
+                        if (colId <= 0)
+                        {
+                            IntPtr stFc = Prepare(db, "SELECT id FROM collections ORDER BY is_primary DESC, sort_order ASC LIMIT 1");
+                            try
+                            {
+                                if (SqliteNative.sqlite3_step(stFc) == SqliteNative.SQLITE_ROW)
+                                    colId = SqliteNative.sqlite3_column_int64(stFc, 0);
+                            }
+                            finally { SqliteNative.sqlite3_finalize(stFc); }
+                            if (colId <= 0)
+                            {
+                                IntPtr stInsC = Prepare(db, "INSERT INTO collections (slug, name, edition, is_primary, sort_order, updated_at) VALUES ('coletanea-principal', 'Coletânea Principal', '2027', 1, 0, ?)");
+                                try { BindUtf8(stInsC, 1, now, allocs); SqliteNative.sqlite3_step(stInsC); }
+                                finally { SqliteNative.sqlite3_finalize(stInsC); }
+                                colId = SqliteNative.sqlite3_last_insert_rowid(db);
+                            }
+                        }
+
+                        if (string.IsNullOrEmpty(uid))
+                            uid = "user:" + Guid.NewGuid().ToString("N");
+
+                        int nextOrder = 0;
+                        IntPtr stOrd = Prepare(db, "SELECT COALESCE(MAX(sort_order) + 1, 0) FROM hymns WHERE collection_id = ?");
+                        try
+                        {
+                            SqliteNative.sqlite3_bind_int64(stOrd, 1, colId);
+                            if (SqliteNative.sqlite3_step(stOrd) == SqliteNative.SQLITE_ROW)
+                                nextOrder = SqliteNative.sqlite3_column_int(stOrd, 0);
+                        }
+                        finally { SqliteNative.sqlite3_finalize(stOrd); }
+
+                        IntPtr stIn = Prepare(db, "INSERT INTO hymns (collection_id, uid, number, title, norm_title, slide_count, has_chorus, has_final, has_repeats, is_custom_edited, source, sort_order, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+                        try
+                        {
+                            SqliteNative.sqlite3_bind_int64(stIn, 1, colId);
+                            BindUtf8(stIn, 2, uid, allocs);
+                            BindUtf8(stIn, 3, number, allocs);
+                            BindUtf8(stIn, 4, title, allocs);
+                            BindUtf8(stIn, 5, normTitle, allocs);
+                            SqliteNative.sqlite3_bind_int(stIn, 6, slidesNorm.Count);
+                            SqliteNative.sqlite3_bind_int(stIn, 7, hasChorus);
+                            SqliteNative.sqlite3_bind_int(stIn, 8, hasFinal);
+                            SqliteNative.sqlite3_bind_int(stIn, 9, hasRepeats);
+                            SqliteNative.sqlite3_bind_int(stIn, 10, markCustom ? 1 : 0);
+                            BindUtf8(stIn, 11, source, allocs);
+                            SqliteNative.sqlite3_bind_int(stIn, 12, nextOrder);
+                            BindUtf8(stIn, 13, now, allocs);
+                            int rc = SqliteNative.sqlite3_step(stIn);
+                            if (rc != SqliteNative.SQLITE_DONE) throw new Exception("Erro ao inserir hino.");
+                            savedId = SqliteNative.sqlite3_last_insert_rowid(db);
+                        }
+                        finally { SqliteNative.sqlite3_finalize(stIn); }
+                    }
+
+                    IntPtr stDelSl = Prepare(db, "DELETE FROM hymn_slides WHERE hymn_id = ?");
+                    try
+                    {
+                        SqliteNative.sqlite3_bind_int64(stDelSl, 1, savedId);
+                        SqliteNative.sqlite3_step(stDelSl);
+                    }
+                    finally { SqliteNative.sqlite3_finalize(stDelSl); }
+
+                    for (int idx = 0; idx < slidesNorm.Count; idx++)
+                    {
+                        Dictionary<string, object> sRow = slidesNorm[idx];
+                        IntPtr stInSl = Prepare(db, "INSERT INTO hymn_slides (hymn_id, slide_index, slide_role, slide_label, raw_text, rendered_html, annotations_json, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
+                        try
+                        {
+                            SqliteNative.sqlite3_bind_int64(stInSl, 1, savedId);
+                            SqliteNative.sqlite3_bind_int(stInSl, 2, idx);
+                            BindUtf8(stInSl, 3, (string)sRow["role"], allocs);
+                            BindUtf8(stInSl, 4, (string)sRow["label"], allocs);
+                            BindUtf8(stInSl, 5, (string)sRow["rawText"], allocs);
+                            BindUtf8(stInSl, 6, (string)sRow["renderedHtml"], allocs);
+                            BindUtf8(stInSl, 7, (string)sRow["annotationsJson"], allocs);
+                            BindUtf8(stInSl, 8, now, allocs);
+                            SqliteNative.sqlite3_step(stInSl);
+                        }
+                        finally { SqliteNative.sqlite3_finalize(stInSl); }
+                    }
+
+                    ExecSql(db, "COMMIT;");
+                }
+                catch
+                {
+                    try { ExecSql(db, "ROLLBACK;"); } catch { }
+                    throw;
+                }
+                finally
+                {
+                    foreach (IntPtr p in allocs) Marshal.FreeHGlobal(p);
+                    SqliteNative.sqlite3_close_v2(db);
+                }
+            }
+
+            return GetHymn(savedId, null);
+        }
+
+        public Dictionary<string, object> ImportOfficialHymnsList(List<Dictionary<string, object>> hymnsList, string edition, bool preserveCustom)
+        {
+            string ed = string.IsNullOrEmpty(edition) ? "2027" : edition.Trim();
+            string now = DateTime.UtcNow.ToString("o");
+            JavaScriptSerializer js = CreateSerializer();
+            int insertedCnt = 0;
+            int updatedCnt = 0;
+            int skippedCustom = 0;
+            long targetColId = 0;
+
+            lock (_dbSync)
+            {
+                IntPtr db = OpenDb();
+                List<IntPtr> allocs = new List<IntPtr>();
+                try
+                {
+                    ExecSql(db, "PRAGMA foreign_keys = ON; BEGIN IMMEDIATE;");
+                    IntPtr stPri = Prepare(db, "SELECT id FROM collections WHERE is_primary = 1 ORDER BY sort_order ASC LIMIT 1");
+                    try
+                    {
+                        if (SqliteNative.sqlite3_step(stPri) == SqliteNative.SQLITE_ROW)
+                            targetColId = SqliteNative.sqlite3_column_int64(stPri, 0);
+                    }
+                    finally { SqliteNative.sqlite3_finalize(stPri); }
+
+                    string colDisplay = "Coletânea Principal (" + ed + ")";
+                    if (targetColId > 0)
+                    {
+                        IntPtr stUpCol = Prepare(db, "UPDATE collections SET name = ?, edition = ?, updated_at = ? WHERE id = ?");
+                        try
+                        {
+                            BindUtf8(stUpCol, 1, colDisplay, allocs);
+                            BindUtf8(stUpCol, 2, ed, allocs);
+                            BindUtf8(stUpCol, 3, now, allocs);
+                            SqliteNative.sqlite3_bind_int64(stUpCol, 4, targetColId);
+                            SqliteNative.sqlite3_step(stUpCol);
+                        }
+                        finally { SqliteNative.sqlite3_finalize(stUpCol); }
+                    }
+                    else
+                    {
+                        IntPtr stInCol = Prepare(db, "INSERT INTO collections (slug, name, edition, is_primary, sort_order, updated_at) VALUES ('coletanea-2027', ?, ?, 1, 0, ?)");
+                        try
+                        {
+                            BindUtf8(stInCol, 1, colDisplay, allocs);
+                            BindUtf8(stInCol, 2, ed, allocs);
+                            BindUtf8(stInCol, 3, now, allocs);
+                            SqliteNative.sqlite3_step(stInCol);
+                            targetColId = SqliteNative.sqlite3_last_insert_rowid(db);
+                        }
+                        finally { SqliteNative.sqlite3_finalize(stInCol); }
+                    }
+
+                    for (int hIdx = 0; hIdx < hymnsList.Count; hIdx++)
+                    {
+                        Dictionary<string, object> h = hymnsList[hIdx];
+                        string uid = Convert.ToString(h["uid"]);
+                        string num = h.ContainsKey("number") ? Convert.ToString(h["number"]) : "";
+                        string title = Convert.ToString(h["title"]);
+                        string normTitle = NormalizeSearchText(title);
+                        List<Dictionary<string, object>> slides = (List<Dictionary<string, object>>)h["slides"];
+
+                        int hasCh = 0, hasFin = 0, hasRep = 0;
+                        foreach (Dictionary<string, object> sl in slides)
+                        {
+                            string r = Convert.ToString(sl["role"]);
+                            if (r == "chorus") hasCh = 1;
+                            if (r == "final") hasFin = 1;
+                            object anns = sl["annotations"];
+                            if (anns is System.Collections.ICollection && ((System.Collections.ICollection)anns).Count > 0) hasRep = 1;
+                        }
+
+                        long existingId = 0;
+                        int existingCustom = 0;
+                        IntPtr stChk = Prepare(db, "SELECT id, is_custom_edited FROM hymns WHERE uid = ? LIMIT 1");
+                        try
+                        {
+                            BindUtf8(stChk, 1, uid, allocs);
+                            if (SqliteNative.sqlite3_step(stChk) == SqliteNative.SQLITE_ROW)
+                            {
+                                existingId = SqliteNative.sqlite3_column_int64(stChk, 0);
+                                existingCustom = SqliteNative.sqlite3_column_int(stChk, 1);
+                            }
+                        }
+                        finally { SqliteNative.sqlite3_finalize(stChk); }
+
+                        if (existingId > 0 && preserveCustom && existingCustom == 1)
+                        {
+                            skippedCustom++;
+                            continue;
+                        }
+
+                        long hid;
+                        if (existingId > 0)
+                        {
+                            IntPtr stUp = Prepare(db, "UPDATE hymns SET collection_id=?, number=?, title=?, norm_title=?, slide_count=?, has_chorus=?, has_final=?, has_repeats=?, is_custom_edited=0, source='pptx-update', sort_order=?, updated_at=? WHERE id=?");
+                            try
+                            {
+                                SqliteNative.sqlite3_bind_int64(stUp, 1, targetColId);
+                                BindUtf8(stUp, 2, num, allocs);
+                                BindUtf8(stUp, 3, title, allocs);
+                                BindUtf8(stUp, 4, normTitle, allocs);
+                                SqliteNative.sqlite3_bind_int(stUp, 5, slides.Count);
+                                SqliteNative.sqlite3_bind_int(stUp, 6, hasCh);
+                                SqliteNative.sqlite3_bind_int(stUp, 7, hasFin);
+                                SqliteNative.sqlite3_bind_int(stUp, 8, hasRep);
+                                SqliteNative.sqlite3_bind_int(stUp, 9, hIdx);
+                                BindUtf8(stUp, 10, now, allocs);
+                                SqliteNative.sqlite3_bind_int64(stUp, 11, existingId);
+                                SqliteNative.sqlite3_step(stUp);
+                            }
+                            finally { SqliteNative.sqlite3_finalize(stUp); }
+
+                            IntPtr stDel = Prepare(db, "DELETE FROM hymn_slides WHERE hymn_id=?");
+                            try { SqliteNative.sqlite3_bind_int64(stDel, 1, existingId); SqliteNative.sqlite3_step(stDel); }
+                            finally { SqliteNative.sqlite3_finalize(stDel); }
+                            hid = existingId;
+                            updatedCnt++;
+                        }
+                        else
+                        {
+                            IntPtr stIn = Prepare(db, "INSERT INTO hymns (collection_id, uid, number, title, norm_title, slide_count, has_chorus, has_final, has_repeats, is_custom_edited, source, sort_order, updated_at) VALUES (?,?,?,?,?,?,?,?,?,0,'pptx-update',?,?)");
+                            try
+                            {
+                                SqliteNative.sqlite3_bind_int64(stIn, 1, targetColId);
+                                BindUtf8(stIn, 2, uid, allocs);
+                                BindUtf8(stIn, 3, num, allocs);
+                                BindUtf8(stIn, 4, title, allocs);
+                                BindUtf8(stIn, 5, normTitle, allocs);
+                                SqliteNative.sqlite3_bind_int(stIn, 6, slides.Count);
+                                SqliteNative.sqlite3_bind_int(stIn, 7, hasCh);
+                                SqliteNative.sqlite3_bind_int(stIn, 8, hasFin);
+                                SqliteNative.sqlite3_bind_int(stIn, 9, hasRep);
+                                SqliteNative.sqlite3_bind_int(stIn, 10, hIdx);
+                                BindUtf8(stIn, 11, now, allocs);
+                                SqliteNative.sqlite3_step(stIn);
+                                hid = SqliteNative.sqlite3_last_insert_rowid(db);
+                            }
+                            finally { SqliteNative.sqlite3_finalize(stIn); }
+                            insertedCnt++;
+                        }
+
+                        for (int sIdx = 0; sIdx < slides.Count; sIdx++)
+                        {
+                            Dictionary<string, object> sl = slides[sIdx];
+                            IntPtr stSl = Prepare(db, "INSERT INTO hymn_slides (hymn_id, slide_index, slide_role, slide_label, raw_text, rendered_html, annotations_json, updated_at) VALUES (?,?,?,?,?,?,?,?)");
+                            try
+                            {
+                                SqliteNative.sqlite3_bind_int64(stSl, 1, hid);
+                                SqliteNative.sqlite3_bind_int(stSl, 2, sIdx);
+                                BindUtf8(stSl, 3, Convert.ToString(sl["role"]), allocs);
+                                BindUtf8(stSl, 4, Convert.ToString(sl["label"]), allocs);
+                                BindUtf8(stSl, 5, Convert.ToString(sl["rawText"]), allocs);
+                                BindUtf8(stSl, 6, Convert.ToString(sl["renderedHtml"]), allocs);
+                                BindUtf8(stSl, 7, js.Serialize(sl["annotations"]), allocs);
+                                BindUtf8(stSl, 8, now, allocs);
+                                SqliteNative.sqlite3_step(stSl);
+                            }
+                            finally { SqliteNative.sqlite3_finalize(stSl); }
+                        }
+                    }
+
+                    ExecSql(db, "INSERT OR REPLACE INTO app_meta (key, value) VALUES ('edition', '" + ed.Replace("'", "''") + "');");
+                    ExecSql(db, "INSERT OR REPLACE INTO app_meta (key, value) VALUES ('updated_at', '" + now + "');");
+                    ExecSql(db, "COMMIT;");
+                }
+                catch
+                {
+                    try { ExecSql(db, "ROLLBACK;"); } catch { }
+                    throw;
+                }
+                finally
+                {
+                    foreach (IntPtr p in allocs) Marshal.FreeHGlobal(p);
+                    SqliteNative.sqlite3_close_v2(db);
+                }
+            }
+
+            return new Dictionary<string, object>
+            {
+                { "ok", true },
+                { "mode", "update_primary" },
+                { "collectionId", targetColId },
+                { "importedCount", insertedCnt },
+                { "updatedCount", updatedCnt },
+                { "skippedCustom", skippedCustom },
+                { "totalProcessed", hymnsList.Count }
+            };
+        }
+
+        public bool DeleteHymn(long hymnId)
+        {
+            if (hymnId <= 0) return false;
+            lock (_dbSync)
+            {
+                IntPtr db = OpenDb();
+                try
+                {
+                    ExecSql(db, "PRAGMA foreign_keys = ON;");
+                    IntPtr st = Prepare(db, "DELETE FROM hymns WHERE id = ?");
+                    try
+                    {
+                        SqliteNative.sqlite3_bind_int64(st, 1, hymnId);
+                        return SqliteNative.sqlite3_step(st) == SqliteNative.SQLITE_DONE;
+                    }
+                    finally { SqliteNative.sqlite3_finalize(st); }
+                }
+                finally { SqliteNative.sqlite3_close_v2(db); }
+            }
+        }
+
+        public Dictionary<string, object> CreateCollection(string name, string edition)
+        {
+            string cleanName = (name ?? "").Trim();
+            if (string.IsNullOrEmpty(cleanName)) throw new ArgumentException("Nome de pasta inválido.");
+            string slug = Regex.Replace(NormalizeSearchText(cleanName), @"[^a-z0-9]+", "-").Trim('-');
+            if (string.IsNullOrEmpty(slug)) slug = "pasta-" + Guid.NewGuid().ToString("N").Substring(0, 6);
+            string now = DateTime.UtcNow.ToString("o");
+            long newId = 0;
+            int sortOrder = 0;
+
+            lock (_dbSync)
+            {
+                IntPtr db = OpenDb();
+                List<IntPtr> allocs = new List<IntPtr>();
+                try
+                {
+                    IntPtr stOrd = Prepare(db, "SELECT COALESCE(MAX(sort_order) + 1, 1) FROM collections");
+                    try
+                    {
+                        if (SqliteNative.sqlite3_step(stOrd) == SqliteNative.SQLITE_ROW)
+                            sortOrder = SqliteNative.sqlite3_column_int(stOrd, 0);
+                    }
+                    finally { SqliteNative.sqlite3_finalize(stOrd); }
+
+                    string finalSlug = slug + "-" + sortOrder;
+                    IntPtr stIn = Prepare(db, "INSERT INTO collections (slug, name, edition, is_primary, sort_order, updated_at) VALUES (?, ?, ?, 0, ?, ?)");
+                    try
+                    {
+                        BindUtf8(stIn, 1, finalSlug, allocs);
+                        BindUtf8(stIn, 2, cleanName, allocs);
+                        BindUtf8(stIn, 3, string.IsNullOrEmpty(edition) ? "user" : edition, allocs);
+                        SqliteNative.sqlite3_bind_int(stIn, 4, sortOrder);
+                        BindUtf8(stIn, 5, now, allocs);
+                        SqliteNative.sqlite3_step(stIn);
+                        newId = SqliteNative.sqlite3_last_insert_rowid(db);
+                    }
+                    finally { SqliteNative.sqlite3_finalize(stIn); }
+
+                    return new Dictionary<string, object>
+                    {
+                        { "id", newId }, { "slug", finalSlug }, { "name", cleanName },
+                        { "edition", string.IsNullOrEmpty(edition) ? "user" : edition },
+                        { "isPrimary", false }, { "sortOrder", sortOrder }
+                    };
+                }
+                finally
+                {
+                    foreach (IntPtr p in allocs) Marshal.FreeHGlobal(p);
+                    SqliteNative.sqlite3_close_v2(db);
+                }
+            }
+        }
+
+        public void SaveCollectionAssets(long collectionId, object[] mediaArr, object[] warningsArr)
+        {
+            if (collectionId <= 0) return;
+            JavaScriptSerializer js = CreateSerializer();
+            string now = DateTime.UtcNow.ToString("o");
+            lock (_dbSync)
+            {
+                IntPtr db = OpenDb();
+                List<IntPtr> allocs = new List<IntPtr>();
+                try
+                {
+                    ExecSql(db, "BEGIN IMMEDIATE;");
+                    IntPtr stDel = Prepare(db, "DELETE FROM collection_assets WHERE collection_id = ?");
+                    try { SqliteNative.sqlite3_bind_int64(stDel, 1, collectionId); SqliteNative.sqlite3_step(stDel); }
+                    finally { SqliteNative.sqlite3_finalize(stDel); }
+
+                    int order = 0;
+                    if (mediaArr != null)
+                    {
+                        foreach (object item in mediaArr)
+                        {
+                            Dictionary<string, object> d = item as Dictionary<string, object>;
+                            string nm = (d != null && d.ContainsKey("name")) ? Convert.ToString(d["name"]) : "Mídia";
+                            IntPtr stIn = Prepare(db, "INSERT INTO collection_assets (collection_id, asset_type, name, payload_json, sort_order, updated_at) VALUES (?, 'media', ?, ?, ?, ?)");
+                            try
+                            {
+                                SqliteNative.sqlite3_bind_int64(stIn, 1, collectionId);
+                                BindUtf8(stIn, 2, nm, allocs);
+                                BindUtf8(stIn, 3, js.Serialize(item), allocs);
+                                SqliteNative.sqlite3_bind_int(stIn, 4, order++);
+                                BindUtf8(stIn, 5, now, allocs);
+                                SqliteNative.sqlite3_step(stIn);
+                            }
+                            finally { SqliteNative.sqlite3_finalize(stIn); }
+                        }
+                    }
+
+                    order = 0;
+                    if (warningsArr != null)
+                    {
+                        foreach (object item in warningsArr)
+                        {
+                            Dictionary<string, object> d = item as Dictionary<string, object>;
+                            string nm = (d != null && d.ContainsKey("name")) ? Convert.ToString(d["name"]) : "Aviso";
+                            IntPtr stIn = Prepare(db, "INSERT INTO collection_assets (collection_id, asset_type, name, payload_json, sort_order, updated_at) VALUES (?, 'warning', ?, ?, ?, ?)");
+                            try
+                            {
+                                SqliteNative.sqlite3_bind_int64(stIn, 1, collectionId);
+                                BindUtf8(stIn, 2, nm, allocs);
+                                BindUtf8(stIn, 3, js.Serialize(item), allocs);
+                                SqliteNative.sqlite3_bind_int(stIn, 4, order++);
+                                BindUtf8(stIn, 5, now, allocs);
+                                SqliteNative.sqlite3_step(stIn);
+                            }
+                            finally { SqliteNative.sqlite3_finalize(stIn); }
+                        }
+                    }
+                    ExecSql(db, "COMMIT;");
+                }
+                catch
+                {
+                    try { ExecSql(db, "ROLLBACK;"); } catch { }
+                    throw;
+                }
+                finally
+                {
+                    foreach (IntPtr p in allocs) Marshal.FreeHGlobal(p);
+                    SqliteNative.sqlite3_close_v2(db);
+                }
+            }
+        }
+
+        public static void MergeIncomingDatabase(string liveDbPath, string incomingDbPath, SystemFileLogger logger)
+        {
+            if (string.IsNullOrEmpty(liveDbPath) || string.IsNullOrEmpty(incomingDbPath) || !File.Exists(incomingDbPath)) return;
+            if (!File.Exists(liveDbPath))
+            {
+                File.Copy(incomingDbPath, liveDbPath, true);
+                return;
+            }
+
+            IntPtr pPath = SqliteNative.AllocUtf8(liveDbPath);
+            IntPtr db = IntPtr.Zero;
+            List<IntPtr> allocs = new List<IntPtr>();
+            try
+            {
+                if (SqliteNative.sqlite3_open_v2(pPath, out db, SqliteNative.SQLITE_OPEN_READWRITE, IntPtr.Zero) != SqliteNative.SQLITE_OK)
+                    return;
+                SqliteNative.sqlite3_busy_timeout(db, 5000);
+                ExecSql(db, "PRAGMA foreign_keys = ON;");
+
+                IntPtr stAttach = Prepare(db, "ATTACH DATABASE ? AS inc");
+                try
+                {
+                    BindUtf8(stAttach, 1, incomingDbPath, allocs);
+                    SqliteNative.sqlite3_step(stAttach);
+                }
+                finally { SqliteNative.sqlite3_finalize(stAttach); }
+
+                ExecSql(db,
+                    "BEGIN IMMEDIATE;" +
+                    // Insere coleções novas do pacote oficial
+                    "INSERT OR IGNORE INTO collections (slug, name, edition, is_primary, sort_order, updated_at) " +
+                    "SELECT slug, name, edition, is_primary, sort_order, updated_at FROM inc.collections;" +
+                    // Atualiza nome/ordem das coleções oficiais
+                    "UPDATE collections SET name = (SELECT name FROM inc.collections c2 WHERE c2.slug = collections.slug), " +
+                    "edition = (SELECT edition FROM inc.collections c2 WHERE c2.slug = collections.slug), " +
+                    "is_primary = (SELECT is_primary FROM inc.collections c2 WHERE c2.slug = collections.slug), " +
+                    "sort_order = (SELECT sort_order FROM inc.collections c2 WHERE c2.slug = collections.slug) " +
+                    "WHERE slug IN (SELECT slug FROM inc.collections);" +
+                    // Remove hinos oficiais não editados pelo usuário cujos UIDs estão no pacote recebido (para re-inserir atualizados)
+                    "DELETE FROM hymns WHERE is_custom_edited = 0 AND uid IN (SELECT uid FROM inc.hymns);" +
+                    // Insere/atualiza hinos oficiais sem tocar nos hinos marcados com is_custom_edited = 1
+                    "INSERT INTO hymns (collection_id, uid, number, title, norm_title, slide_count, has_chorus, has_final, has_repeats, is_custom_edited, source, sort_order, updated_at) " +
+                    "SELECT c_main.id, ih.uid, ih.number, ih.title, ih.norm_title, ih.slide_count, ih.has_chorus, ih.has_final, ih.has_repeats, 0, ih.source, ih.sort_order, ih.updated_at " +
+                    "FROM inc.hymns ih " +
+                    "JOIN inc.collections ic ON ic.id = ih.collection_id " +
+                    "JOIN collections c_main ON c_main.slug = ic.slug " +
+                    "WHERE ih.uid NOT IN (SELECT uid FROM hymns WHERE is_custom_edited = 1);" +
+                    // Insere os slides correspondentes dos hinos recém-adicionados/atualizados
+                    "INSERT INTO hymn_slides (hymn_id, slide_index, slide_role, slide_label, raw_text, rendered_html, annotations_json, updated_at) " +
+                    "SELECT mh.id, isl.slide_index, isl.slide_role, isl.slide_label, isl.raw_text, isl.rendered_html, isl.annotations_json, isl.updated_at " +
+                    "FROM inc.hymn_slides isl " +
+                    "JOIN inc.hymns ih ON ih.id = isl.hymn_id " +
+                    "JOIN hymns mh ON mh.uid = ih.uid " +
+                    "WHERE mh.is_custom_edited = 0 AND mh.id NOT IN (SELECT DISTINCT hymn_id FROM hymn_slides);" +
+                    // Atualiza metadados do catálogo
+                    "INSERT OR REPLACE INTO app_meta (key, value) SELECT key, value FROM inc.app_meta;" +
+                    "COMMIT;" +
+                    "DETACH DATABASE inc;"
+                );
+
+                if (logger != null) logger.Info("DB_MERGE", "Banco coletanea.db mesclado preservando louvores editados pelo usuário", incomingDbPath);
+            }
+            catch (Exception ex)
+            {
+                try { if (db != IntPtr.Zero) ExecSql(db, "ROLLBACK;"); } catch { }
+                if (logger != null) logger.Warn("DB_MERGE", "Falha ao mesclar banco recebido; mantendo banco atual", ex.Message);
+            }
+            finally
+            {
+                foreach (IntPtr p in allocs) Marshal.FreeHGlobal(p);
+                if (db != IntPtr.Zero) SqliteNative.sqlite3_close_v2(db);
+                Marshal.FreeHGlobal(pPath);
+            }
+        }
+    }
+
+    public static class PptxImporter
+    {
+        private const string NsP = "http://schemas.openxmlformats.org/presentationml/2006/main";
+        private const string NsA = "http://schemas.openxmlformats.org/drawingml/2006/main";
+        private const string NsR = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+        private static readonly Regex LabelRegex = new Regex(@"^(BIS|\(?\d+\s*[Xx]\)?|\[[HMhm]{1,3}\]|H|M|CORO|FINAL:?)$", RegexOptions.IgnoreCase);
+        private static readonly Regex TitleNumRegex = new Regex(@"^0*(\d{1,4})\s*[–—\-]\s*(.+)$");
+
+        private class RunInfo
+        {
+            public string Text;
+            public string Color;
+            public bool Bold;
+            public bool Italic;
+        }
+
+        private class ParaInfo
+        {
+            public string Plain;
+            public List<RunInfo> Runs = new List<RunInfo>();
+        }
+
+        private class ShapeInfo
+        {
+            public long X, Y, Cx, Cy;
+            public long Y2 { get { return Y + Cy; } }
+            public string Prst;
+            public List<ParaInfo> Paras = new List<ParaInfo>();
+            public List<ParaInfo> NonEmpty = new List<ParaInfo>();
+            public string Joined;
+        }
+
+        private class ParaEntry
+        {
+            public ParaInfo Para;
+            public double Yc;
+            public double Tol;
+        }
+
+        private class ParsedSlideData
+        {
+            public string TitleFound;
+            public string Role;
+            public string Label;
+            public string RawText;
+            public string Html;
+            public List<Dictionary<string, object>> Annotations = new List<Dictionary<string, object>>();
+        }
+
+        private static int ExtractSlideNumber(string entryName)
+        {
+            Match m = Regex.Match(entryName ?? "", @"slide(\d+)\.xml$", RegexOptions.IgnoreCase);
+            return m.Success ? int.Parse(m.Groups[1].Value) : 0;
+        }
+
+        private static string EscapeXmlText(string s)
+        {
+            return (s ?? "").Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;");
+        }
+
+        private static string FormatRunHtml(RunInfo r)
+        {
+            string esc = EscapeXmlText(r.Text);
+            if (r.Color == "FFFF66" || r.Color == "FFFF00" || r.Color == "FDE910")
+            {
+                string tag = "<font color=\"yellow\">" + esc + "</font>";
+                if (r.Italic) tag = "<i>" + tag + "</i>";
+                if (r.Bold) tag = "<b>" + tag + "</b>";
+                return tag;
+            }
+            if (r.Color == "00FF00" || r.Color == "33FF33")
+                return "<i><font color=\"#00ff00\">" + esc + "</font></i>";
+            if (r.Italic && r.Bold) return "<b><i>" + esc + "</i></b>";
+            if (r.Italic) return "<i>" + esc + "</i>";
+            if (r.Bold) return "<b>" + esc + "</b>";
+            return esc;
+        }
+
+        private static void CanonicalAnnotation(string rawLbl, out string kind, out string cleanLbl)
+        {
+            string up = Regex.Replace((rawLbl ?? "").ToUpperInvariant(), @"[()\s]+", "");
+            if (up == "BIS") { kind = "bis"; cleanLbl = "BIS"; return; }
+            Match m = Regex.Match(up, @"^(\d+)X$");
+            if (m.Success) { kind = m.Groups[1].Value + "x"; cleanLbl = m.Groups[1].Value + "X"; return; }
+            string origUp = (rawLbl ?? "").ToUpperInvariant();
+            if (origUp.Contains("[H]")) { kind = "h"; cleanLbl = "[H]"; return; }
+            if (origUp.Contains("[M]")) { kind = "m"; cleanLbl = "[M]"; return; }
+            kind = "custom";
+            cleanLbl = string.IsNullOrEmpty(rawLbl) ? "BIS" : rawLbl.Trim();
+        }
+
+        private static string BuildSlideHtml(List<string> linesHtml, List<Dictionary<string, object>> anns)
+        {
+            if (linesHtml.Count == 0) return "<div class=\"verse-container\"><div class=\"verse-text\"></div></div>";
+            if (anns == null || anns.Count == 0)
+                return "<div class=\"verse-container\"><div class=\"verse-text\">" + string.Join("<br>", linesHtml.ToArray()) + "</div></div>";
+
+            int n = linesHtml.Count;
+            StringBuilder sb = new StringBuilder();
+            int idx = 0;
+            for (int i = 0; i < anns.Count; i++)
+            {
+                Dictionary<string, object> ann = anns[i];
+                int start = Math.Max(idx, Math.Min(n - 1, Convert.ToInt32(ann["lineStart"])));
+                int end = Math.Max(start, Math.Min(n - 1, Convert.ToInt32(ann["lineEnd"])));
+                if (start > idx)
+                {
+                    string before = string.Join("<br>", linesHtml.GetRange(idx, start - idx).ToArray());
+                    if (!string.IsNullOrEmpty(before.Trim()))
+                        sb.Append("<div class=\"lyric-plain-block\">").Append(before).Append("</div>");
+                }
+                string kind = Convert.ToString(ann["kind"]).ToLowerInvariant();
+                string label = Convert.ToString(ann["label"]);
+                bool isSmall = ann.ContainsKey("small") && Convert.ToBoolean(ann["small"]);
+                string smallSuffix = isSmall ? "-small" : "";
+                string inner = string.Join("<br>", linesHtml.GetRange(start, end - start + 1).ToArray());
+                string safeLbl = EscapeXmlText(label).Replace("\"", "&quot;");
+
+                if (kind == "h" || kind == "m" || kind == "custom")
+                    sb.Append("<blockquote class=\"chave-custom chave-voice-").Append(kind).Append("\" data-rep=\"").Append(safeLbl).Append("\">").Append(inner).Append("</blockquote>");
+                else if (kind == "bis")
+                    sb.Append("<blockquote class=\"chave-bis").Append(smallSuffix).Append("\" data-rep=\"BIS\">").Append(inner).Append("</blockquote>");
+                else if (Regex.IsMatch(kind, @"^[2-6]x$"))
+                    sb.Append("<blockquote class=\"chaves-").Append(kind).Append(smallSuffix).Append("\" data-rep=\"").Append(kind.ToUpperInvariant()).Append("\">").Append(inner).Append("</blockquote>");
+                else
+                    sb.Append("<blockquote class=\"chave-custom\" data-rep=\"").Append(safeLbl).Append("\">").Append(inner).Append("</blockquote>");
+
+                idx = end + 1;
+            }
+            if (idx < n)
+            {
+                string tail = string.Join("<br>", linesHtml.GetRange(idx, n - idx).ToArray());
+                if (!string.IsNullOrEmpty(tail.Trim()))
+                    sb.Append("<div class=\"lyric-plain-block\">").Append(tail).Append("</div>");
+            }
+            return "<div class=\"verse-container\"><div class=\"verse-text\">" + sb.ToString() + "</div></div>";
+        }
+
+        private static byte[] ReadEntryBytes(ZipArchiveEntry entry)
+        {
+            using (Stream s = entry.Open())
+            using (MemoryStream ms = new MemoryStream())
+            {
+                s.CopyTo(ms);
+                return ms.ToArray();
+            }
+        }
+
+        private static ParsedSlideData ParseSlideXml(byte[] xmlBytes)
+        {
+            XmlDocument doc = new XmlDocument();
+            using (MemoryStream ms = new MemoryStream(xmlBytes)) doc.Load(ms);
+            XmlNamespaceManager nsm = new XmlNamespaceManager(doc.NameTable);
+            nsm.AddNamespace("p", NsP);
+            nsm.AddNamespace("a", NsA);
+
+            List<ShapeInfo> shapes = new List<ShapeInfo>();
+            XmlNodeList spNodes = doc.SelectNodes("//p:sp", nsm);
+            if (spNodes != null)
+            {
+                foreach (XmlNode sp in spNodes)
+                {
+                    ShapeInfo si = new ShapeInfo();
+                    XmlNode off = sp.SelectSingleNode(".//a:xfrm/a:off", nsm);
+                    XmlNode ext = sp.SelectSingleNode(".//a:xfrm/a:ext", nsm);
+                    if (off != null && off.Attributes["x"] != null) long.TryParse(off.Attributes["x"].Value, out si.X);
+                    if (off != null && off.Attributes["y"] != null) long.TryParse(off.Attributes["y"].Value, out si.Y);
+                    if (ext != null && ext.Attributes["cx"] != null) long.TryParse(ext.Attributes["cx"].Value, out si.Cx);
+                    if (ext != null && ext.Attributes["cy"] != null) long.TryParse(ext.Attributes["cy"].Value, out si.Cy);
+                    XmlNode pg = sp.SelectSingleNode(".//a:prstGeom", nsm);
+                    if (pg != null && pg.Attributes["prst"] != null) si.Prst = pg.Attributes["prst"].Value;
+                    else if (sp.SelectSingleNode(".//a:custGeom", nsm) != null) si.Prst = "custGeom";
+                    else si.Prst = "";
+
+                    XmlNodeList pNodes = sp.SelectNodes(".//a:p", nsm);
+                    if (pNodes != null)
+                    {
+                        foreach (XmlNode p in pNodes)
+                        {
+                            ParaInfo pi = new ParaInfo();
+                            StringBuilder rawLine = new StringBuilder();
+                            XmlNodeList rNodes = p.SelectNodes("./a:r", nsm);
+                            if (rNodes != null)
+                            {
+                                foreach (XmlNode r in rNodes)
+                                {
+                                    XmlNode tNode = r.SelectSingleNode("a:t", nsm);
+                                    string txt = tNode != null ? (tNode.InnerText ?? "") : "";
+                                    if (string.IsNullOrEmpty(txt)) continue;
+                                    RunInfo ri = new RunInfo { Text = txt, Color = "" };
+                                    XmlNode rPr = r.SelectSingleNode("a:rPr", nsm);
+                                    if (rPr != null)
+                                    {
+                                        ri.Italic = rPr.Attributes["i"] != null && rPr.Attributes["i"].Value == "1";
+                                        ri.Bold = rPr.Attributes["b"] != null && rPr.Attributes["b"].Value == "1";
+                                        XmlNode sf = rPr.SelectSingleNode(".//a:srgbClr", nsm);
+                                        if (sf != null && sf.Attributes["val"] != null)
+                                            ri.Color = sf.Attributes["val"].Value.ToUpperInvariant();
+                                    }
+                                    pi.Runs.Add(ri);
+                                    rawLine.Append(txt);
+                                }
+                            }
+                            pi.Plain = rawLine.ToString().Trim();
+                            si.Paras.Add(pi);
+                            if (!string.IsNullOrEmpty(pi.Plain)) si.NonEmpty.Add(pi);
+                        }
+                    }
+                    List<string> jParts = new List<string>();
+                    foreach (ParaInfo p in si.NonEmpty) jParts.Add(p.Plain);
+                    si.Joined = string.Join(" ", jParts.ToArray()).Trim();
+                    shapes.Add(si);
+                }
+            }
+
+            ParsedSlideData res = new ParsedSlideData { Role = "verse", Label = "", RawText = "", Html = "" };
+            List<ShapeInfo> braces = new List<ShapeInfo>();
+            List<ShapeInfo> repLabels = new List<ShapeInfo>();
+            List<ShapeInfo> lyricShapes = new List<ShapeInfo>();
+
+            foreach (ShapeInfo sh in shapes)
+            {
+                if (sh.Joined == "Índice" && sh.X > 9500000 && sh.Y > 5800000) continue;
+                if ((sh.Prst == "rightBrace" || sh.Prst == "custGeom") && string.IsNullOrEmpty(sh.Joined))
+                {
+                    braces.Add(sh);
+                    continue;
+                }
+                if (sh.NonEmpty.Count == 1 && TitleNumRegex.IsMatch(sh.NonEmpty[0].Plain))
+                {
+                    bool isGold = false;
+                    foreach (RunInfo r in sh.NonEmpty[0].Runs)
+                    {
+                        if (r.Color == "DCCC67" || r.Color == "DCCD74") { isGold = true; break; }
+                    }
+                    if (isGold || sh.Y < 1000000 || sh.Y > 5500000)
+                    {
+                        res.TitleFound = sh.NonEmpty[0].Plain;
+                        continue;
+                    }
+                }
+                if (sh.NonEmpty.Count == 1 && LabelRegex.IsMatch(sh.Joined) && sh.Cx < 3200000)
+                {
+                    repLabels.Add(sh);
+                    continue;
+                }
+                if (sh.NonEmpty.Count > 0) lyricShapes.Add(sh);
+            }
+
+            if (lyricShapes.Count == 0) return res;
+            lyricShapes.Sort(delegate(ShapeInfo a, ShapeInfo b)
+            {
+                int cmp = a.Y.CompareTo(b.Y);
+                return cmp != 0 ? cmp : a.X.CompareTo(b.X);
+            });
+
+            List<ParaEntry> entries = new List<ParaEntry>();
+            foreach (ShapeInfo sh in lyricShapes)
+            {
+                int cnt = Math.Max(1, sh.Paras.Count);
+                double step = sh.Cy > 0 ? ((double)sh.Cy / cnt) : 500000.0;
+                for (int pi = 0; pi < sh.Paras.Count; pi++)
+                {
+                    double y1 = sh.Y + pi * step;
+                    double y2 = sh.Y + (pi + 1) * step;
+                    entries.Add(new ParaEntry { Para = sh.Paras[pi], Yc = (y1 + y2) / 2.0, Tol = (y2 - y1) * 0.18 });
+                }
+            }
+
+            if (string.IsNullOrEmpty(res.TitleFound))
+            {
+                for (int i = 0; i < entries.Count; i++)
+                {
+                    if (string.IsNullOrEmpty(entries[i].Para.Plain)) continue;
+                    bool isGold = false;
+                    foreach (RunInfo r in entries[i].Para.Runs)
+                        if (r.Color == "DCCC67" || r.Color == "DCCD74") { isGold = true; break; }
+                    if (isGold && TitleNumRegex.IsMatch(entries[i].Para.Plain))
+                    {
+                        res.TitleFound = entries[i].Para.Plain;
+                        entries.RemoveAt(i);
+                    }
+                    break;
+                }
+            }
+
+            while (entries.Count > 0 && string.IsNullOrEmpty(entries[0].Para.Plain)) entries.RemoveAt(0);
+            while (entries.Count > 0 && string.IsNullOrEmpty(entries[entries.Count - 1].Para.Plain)) entries.RemoveAt(entries.Count - 1);
+
+            braces.Sort(delegate(ShapeInfo a, ShapeInfo b) { return a.Y.CompareTo(b.Y); });
+            HashSet<int> usedLbl = new HashSet<int>();
+            List<Dictionary<string, object>> paired = new List<Dictionary<string, object>>();
+
+            foreach (ShapeInfo br in braces)
+            {
+                double bYc = (br.Y + br.Y2) / 2.0;
+                int bestIdx = -1;
+                double bestDist = double.MaxValue;
+                for (int li = 0; li < repLabels.Count; li++)
+                {
+                    if (usedLbl.Contains(li)) continue;
+                    double lYc = (repLabels[li].Y + repLabels[li].Y2) / 2.0;
+                    double dist = Math.Abs(lYc - bYc);
+                    if (dist < bestDist) { bestDist = dist; bestIdx = li; }
+                }
+                string lblTxt = "BIS";
+                if (bestIdx >= 0 && bestDist < 1800000.0)
+                {
+                    usedLbl.Add(bestIdx);
+                    lblTxt = repLabels[bestIdx].Joined;
+                }
+
+                List<int> matched = new List<int>();
+                int neIdx = 0;
+                foreach (ParaEntry pe in entries)
+                {
+                    if (string.IsNullOrEmpty(pe.Para.Plain)) continue;
+                    if ((br.Y - pe.Tol) <= pe.Yc && pe.Yc <= (br.Y2 + pe.Tol))
+                        matched.Add(neIdx);
+                    neIdx++;
+                }
+                if (matched.Count > 0)
+                {
+                    string kind, cleanLbl;
+                    CanonicalAnnotation(lblTxt, out kind, out cleanLbl);
+                    int ls = matched[0];
+                    int le = matched[matched.Count - 1];
+                    paired.Add(new Dictionary<string, object>
+                    {
+                        { "kind", kind }, { "label", cleanLbl },
+                        { "lineStart", ls }, { "lineEnd", le },
+                        { "small", (le - ls + 1) <= 2 }
+                    });
+                }
+            }
+
+            List<string> linesRaw = new List<string>();
+            List<string> linesHtml = new List<string>();
+            foreach (ParaEntry pe in entries)
+            {
+                if (string.IsNullOrEmpty(pe.Para.Plain)) continue;
+                linesRaw.Add(pe.Para.Plain);
+                StringBuilder rh = new StringBuilder();
+                foreach (RunInfo r in pe.Para.Runs) rh.Append(FormatRunHtml(r));
+                string rStr = rh.ToString().Trim();
+                linesHtml.Add(string.IsNullOrEmpty(rStr) ? EscapeXmlText(pe.Para.Plain) : rStr);
+            }
+
+            if (linesRaw.Count > 0)
+            {
+                string fUp = linesRaw[0].ToUpperInvariant();
+                if (fUp.StartsWith("CORO") || fUp.StartsWith("REFRÃO")) { res.Role = "chorus"; res.Label = "CORO"; }
+                else if (fUp.StartsWith("FINAL")) { res.Role = "final"; res.Label = "FINAL"; }
+                else if (fUp.StartsWith("INSTRUMENTO")) { res.Role = "instrumental"; res.Label = "INSTRUMENTOS"; }
+                else
+                {
+                    foreach (string ln in linesRaw)
+                    {
+                        if (ln.ToUpperInvariant().StartsWith("FINAL:")) { res.Role = "final"; res.Label = "FINAL"; break; }
+                    }
+                }
+            }
+
+            paired.Sort(delegate(Dictionary<string, object> a, Dictionary<string, object> b)
+            {
+                return Convert.ToInt32(a["lineStart"]).CompareTo(Convert.ToInt32(b["lineStart"]));
+            });
+            int lastEnd = -1;
+            foreach (Dictionary<string, object> ann in paired)
+            {
+                int ls = Convert.ToInt32(ann["lineStart"]);
+                if (ls <= lastEnd) continue;
+                res.Annotations.Add(ann);
+                lastEnd = Convert.ToInt32(ann["lineEnd"]);
+            }
+
+            res.RawText = string.Join("\n", linesRaw.ToArray());
+            res.Html = BuildSlideHtml(linesHtml, res.Annotations);
+            return res;
+        }
+
+        private class StartSlideInfo
+        {
+            public int SlideNum;
+            public string NumberStr;
+        }
+
+        public static Dictionary<string, object> ImportFromBytes(
+            SqliteHymnRepository db,
+            byte[] pptxBytes,
+            string mode,
+            long targetCollectionId,
+            string customTitle,
+            string edition,
+            bool preserveCustom,
+            string fileName,
+            SystemFileLogger logger)
+        {
+            if (pptxBytes == null || pptxBytes.Length == 0)
+                throw new ArgumentException("Arquivo PPTX vazio.");
+
+            using (MemoryStream ms = new MemoryStream(pptxBytes))
+            using (ZipArchive zip = new ZipArchive(ms, ZipArchiveMode.Read))
+            {
+                Dictionary<int, ZipArchiveEntry> slideEntries = new Dictionary<int, ZipArchiveEntry>();
+                List<int> slideNums = new List<int>();
+                ZipArchiveEntry slide1Rels = null;
+
+                foreach (ZipArchiveEntry e in zip.Entries)
+                {
+                    string fn = e.FullName.Replace('\\', '/');
+                    if (fn.Equals("ppt/slides/_rels/slide1.xml.rels", StringComparison.OrdinalIgnoreCase))
+                        slide1Rels = e;
+                    else if (fn.StartsWith("ppt/slides/slide", StringComparison.OrdinalIgnoreCase) && fn.EndsWith(".xml", StringComparison.OrdinalIgnoreCase))
+                    {
+                        int num = ExtractSlideNumber(fn);
+                        if (num > 0) { slideEntries[num] = e; slideNums.Add(num); }
+                    }
+                }
+                slideNums.Sort();
+                if (slideNums.Count == 0) throw new InvalidOperationException("O arquivo PPTX não contém slides.");
+
+                if (mode == "add_hymn")
+                {
+                    List<Dictionary<string, object>> slidesPayload = new List<Dictionary<string, object>>();
+                    string detectedTitle = null;
+                    for (int i = 0; i < slideNums.Count; i++)
+                    {
+                        ParsedSlideData ps = ParseSlideXml(ReadEntryBytes(slideEntries[slideNums[i]]));
+                        if (i == 0 && slideNums.Count > 1 && !string.IsNullOrEmpty(ps.RawText))
+                        {
+                            string[] tokLines = ps.RawText.Split('\n');
+                            int numOnly = 0;
+                            foreach (string tl in tokLines) if (Regex.IsMatch(tl.Trim(), @"^\d{1,4}$")) numOnly++;
+                            if (tokLines.Length > 20 && numOnly >= tokLines.Length * 0.7) continue;
+                        }
+                        if (string.IsNullOrEmpty(detectedTitle) && !string.IsNullOrEmpty(ps.TitleFound))
+                            detectedTitle = ps.TitleFound;
+                        if (!string.IsNullOrEmpty((ps.RawText ?? "").Trim()))
+                        {
+                            slidesPayload.Add(new Dictionary<string, object>
+                            {
+                                { "role", ps.Role }, { "label", ps.Label },
+                                { "rawText", ps.RawText }, { "renderedHtml", ps.Html },
+                                { "annotations", ps.Annotations }
+                            });
+                        }
+                    }
+                    if (slidesPayload.Count == 0) throw new InvalidOperationException("Nenhum slide com letra encontrado no arquivo PPTX.");
+
+                    string title = !string.IsNullOrEmpty(customTitle) ? customTitle.Trim() : (!string.IsNullOrEmpty(detectedTitle) ? detectedTitle : Path.GetFileNameWithoutExtension(fileName ?? "Novo Louvor"));
+                    string numStr = "";
+                    Match tm = TitleNumRegex.Match(title);
+                    if (tm.Success) { numStr = tm.Groups[1].Value; title = numStr + " - " + tm.Groups[2].Value.Trim(); }
+
+                    Dictionary<string, object> saved = db.SaveHymn(new Dictionary<string, object>
+                    {
+                        { "collectionId", targetCollectionId },
+                        { "number", numStr },
+                        { "title", title },
+                        { "source", "pptx-import" },
+                        { "slides", slidesPayload.ToArray() }
+                    });
+                    if (logger != null) logger.Info("PPTX", "Novo louvor importado via PPTX separado", title);
+                    return new Dictionary<string, object>
+                    {
+                        { "ok", true }, { "mode", "add_hymn" }, { "importedCount", 1 }, { "updatedCount", 0 }, { "skippedCustom", 0 }, { "hymn", saved }
+                    };
+                }
+
+                // Modo update_primary: Lê hiperlinks do Slide 1 para mapear cada louvor
+                List<StartSlideInfo> starts = new List<StartSlideInfo>();
+                if (slide1Rels != null && slideEntries.ContainsKey(1))
+                {
+                    Dictionary<string, string> relMap = new Dictionary<string, string>();
+                    XmlDocument rDoc = new XmlDocument();
+                    using (MemoryStream rms = new MemoryStream(ReadEntryBytes(slide1Rels))) rDoc.Load(rms);
+                    if (rDoc.DocumentElement != null)
+                    {
+                        foreach (XmlNode rn in rDoc.DocumentElement.ChildNodes)
+                        {
+                            if (rn.Attributes != null && rn.Attributes["Id"] != null && rn.Attributes["Target"] != null)
+                                relMap[rn.Attributes["Id"].Value] = rn.Attributes["Target"].Value;
+                        }
+                    }
+
+                    XmlDocument s1Doc = new XmlDocument();
+                    using (MemoryStream sms = new MemoryStream(ReadEntryBytes(slideEntries[1]))) s1Doc.Load(sms);
+                    XmlNamespaceManager nsm = new XmlNamespaceManager(s1Doc.NameTable);
+                    nsm.AddNamespace("p", NsP); nsm.AddNamespace("a", NsA); nsm.AddNamespace("r", NsR);
+                    XmlNodeList rNodes = s1Doc.SelectNodes("//a:p/a:r", nsm);
+                    if (rNodes != null)
+                    {
+                        foreach (XmlNode rn in rNodes)
+                        {
+                            XmlNode hl = rn.SelectSingleNode(".//a:hlinkClick", nsm);
+                            if (hl == null || hl.Attributes == null) continue;
+                            XmlAttribute rIdAttr = hl.Attributes["r:id"] ?? hl.Attributes["id", NsR];
+                            string rid = rIdAttr != null ? rIdAttr.Value : "";
+                            string tgt;
+                            if (!relMap.TryGetValue(rid, out tgt)) continue;
+                            int targetSlideNum = ExtractSlideNumber(tgt);
+                            string txt = (rn.InnerText ?? "").Trim();
+                            if (targetSlideNum > 0 && !string.IsNullOrEmpty(txt))
+                                starts.Add(new StartSlideInfo { SlideNum = targetSlideNum, NumberStr = txt });
+                        }
+                    }
+                }
+                starts.Sort(delegate(StartSlideInfo a, StartSlideInfo b) { return a.SlideNum.CompareTo(b.SlideNum); });
+
+                List<Dictionary<string, object>> hymnsToImport = new List<Dictionary<string, object>>();
+                int lastSlideNum = slideNums[slideNums.Count - 1];
+
+                if (starts.Count > 0)
+                {
+                    for (int idx = 0; idx < starts.Count; idx++)
+                    {
+                        int sFrom = starts[idx].SlideNum;
+                        int sTo = (idx + 1 < starts.Count) ? (starts[idx + 1].SlideNum - 1) : lastSlideNum;
+                        List<Dictionary<string, object>> hSlides = new List<Dictionary<string, object>>();
+                        string foundTitle = null;
+                        for (int sn = sFrom; sn <= sTo; sn++)
+                        {
+                            ZipArchiveEntry se;
+                            if (!slideEntries.TryGetValue(sn, out se)) continue;
+                            ParsedSlideData ps = ParseSlideXml(ReadEntryBytes(se));
+                            if (string.IsNullOrEmpty(foundTitle) && !string.IsNullOrEmpty(ps.TitleFound))
+                                foundTitle = ps.TitleFound;
+                            if (!string.IsNullOrEmpty((ps.RawText ?? "").Trim()))
+                            {
+                                hSlides.Add(new Dictionary<string, object>
+                                {
+                                    { "role", ps.Role }, { "label", ps.Label },
+                                    { "rawText", ps.RawText }, { "renderedHtml", ps.Html },
+                                    { "annotations", ps.Annotations }
+                                });
+                            }
+                        }
+                        string numClean = starts[idx].NumberStr.Trim();
+                        string titleClean = "Louvor " + numClean;
+                        if (!string.IsNullOrEmpty(foundTitle))
+                        {
+                            Match m = TitleNumRegex.Match(foundTitle);
+                            titleClean = m.Success ? (numClean + " - " + m.Groups[2].Value.Trim()) : foundTitle;
+                        }
+                        else if (hSlides.Count > 0)
+                        {
+                            string fl = Convert.ToString(hSlides[0]["rawText"]).Split('\n')[0].Trim();
+                            titleClean = numClean + " - " + fl;
+                        }
+                        hymnsToImport.Add(new Dictionary<string, object>
+                        {
+                            { "uid", "coletanea-2027:" + numClean },
+                            { "number", numClean },
+                            { "title", titleClean },
+                            { "slides", hSlides }
+                        });
+                    }
+                }
+                else
+                {
+                    // Fallback: divide pelos cabeçalhos numerados encontrados ao longo dos slides
+                    Dictionary<string, object> curHymn = null;
+                    for (int i = 0; i < slideNums.Count; i++)
+                    {
+                        ParsedSlideData ps = ParseSlideXml(ReadEntryBytes(slideEntries[slideNums[i]]));
+                        if (!string.IsNullOrEmpty(ps.TitleFound) || curHymn == null)
+                        {
+                            if (curHymn != null && ((List<Dictionary<string, object>>)curHymn["slides"]).Count > 0)
+                                hymnsToImport.Add(curHymn);
+                            string rawT = !string.IsNullOrEmpty(ps.TitleFound) ? ps.TitleFound : ("Louvor " + (hymnsToImport.Count + 1));
+                            Match m = TitleNumRegex.Match(rawT);
+                            string nStr = m.Success ? m.Groups[1].Value : (hymnsToImport.Count + 1).ToString();
+                            string tClean = m.Success ? (nStr + " - " + m.Groups[2].Value.Trim()) : rawT;
+                            curHymn = new Dictionary<string, object>
+                            {
+                                { "uid", "coletanea-2027:" + nStr },
+                                { "number", nStr },
+                                { "title", tClean },
+                                { "slides", new List<Dictionary<string, object>>() }
+                            };
+                        }
+                        if (!string.IsNullOrEmpty((ps.RawText ?? "").Trim()))
+                        {
+                            ((List<Dictionary<string, object>>)curHymn["slides"]).Add(new Dictionary<string, object>
+                            {
+                                { "role", ps.Role }, { "label", ps.Label },
+                                { "rawText", ps.RawText }, { "renderedHtml", ps.Html },
+                                { "annotations", ps.Annotations }
+                            });
+                        }
+                    }
+                    if (curHymn != null && ((List<Dictionary<string, object>>)curHymn["slides"]).Count > 0)
+                        hymnsToImport.Add(curHymn);
+                }
+
+                if (hymnsToImport.Count == 0)
+                    throw new InvalidOperationException("Nenhum louvor reconhecido dentro do arquivo PPTX.");
+
+                Dictionary<string, object> impRes = db.ImportOfficialHymnsList(hymnsToImport, edition, preserveCustom);
+                if (logger != null) logger.Info("PPTX", "Coletânea principal atualizada via PPTX", string.Format("total={0}, novos={1}, atualizados={2}", hymnsToImport.Count, impRes["importedCount"], impRes["updatedCount"]));
+                return impRes;
+            }
+        }
+    }
+
     public class ParsedHttpRequest
     {
         public string Method;
@@ -523,6 +2228,7 @@ namespace ProjecaoICMDesktop
         private readonly string _rootDir;
         private readonly string _rootPrefix;
         private readonly SystemFileLogger _logger;
+        private readonly SqliteHymnRepository _hymnDb;
         private readonly object _sync = new object();
         private readonly List<Stream> _hostClients = new List<Stream>();
         private readonly List<Stream> _remoteClients = new List<Stream>();
@@ -547,6 +2253,7 @@ namespace ProjecaoICMDesktop
         }
 
         public SystemFileLogger Logger { get { return _logger; } }
+        public SqliteHymnRepository HymnDb { get { return _hymnDb; } }
 
         public ProjectionHttpServer(string rootDir, string fixedPin, bool pinEnabled)
             : this(rootDir, fixedPin, pinEnabled, null)
@@ -560,6 +2267,7 @@ namespace ProjecaoICMDesktop
                 ? _rootDir
                 : _rootDir + Path.DirectorySeparatorChar;
             _logger = logger ?? new SystemFileLogger(_rootDir);
+            _hymnDb = new SqliteHymnRepository(_rootDir);
             _pinEnabled = pinEnabled;
             _accessPin = string.IsNullOrEmpty(fixedPin) ? GeneratePin() : fixedPin;
 
@@ -706,7 +2414,7 @@ namespace ProjecaoICMDesktop
         private static JavaScriptSerializer CreateSerializer()
         {
             JavaScriptSerializer js = new JavaScriptSerializer();
-            js.MaxJsonLength = 16 * 1024 * 1024;
+            js.MaxJsonLength = 32 * 1024 * 1024;
             return js;
         }
 
@@ -938,16 +2646,228 @@ namespace ProjecaoICMDesktop
                     JavaScriptSerializer js = CreateSerializer();
                     string rawJson = req.BodyBytes != null && req.BodyBytes.Length > 0 ? Encoding.UTF8.GetString(req.BodyBytes) : "{}";
                     Dictionary<string, object> body = js.Deserialize<Dictionary<string, object>>(rawJson) ?? new Dictionary<string, object>();
-                    string level = body.ContainsKey("level") ? Convert.ToString(body["level"]) : "INFO";
-                    string category = body.ContainsKey("category") ? Convert.ToString(body["category"]) : "CLIENT";
-                    string message = body.ContainsKey("message") ? Convert.ToString(body["message"]) : "";
-                    string details = body.ContainsKey("details") ? Convert.ToString(body["details"]) : "";
-                    if (_logger != null) _logger.Write(level, category, message, details);
+                    if (body.ContainsKey("entries") && body["entries"] is System.Collections.IEnumerable)
+                    {
+                        foreach (object itemObj in (System.Collections.IEnumerable)body["entries"])
+                        {
+                            Dictionary<string, object> entry = itemObj as Dictionary<string, object>;
+                            if (entry == null) continue;
+                            string lvl = entry.ContainsKey("level") ? Convert.ToString(entry["level"]) : "INFO";
+                            string cat = entry.ContainsKey("source") ? ("CLIENT:" + Convert.ToString(entry["source"])) : (entry.ContainsKey("category") ? Convert.ToString(entry["category"]) : "CLIENT");
+                            string msg = entry.ContainsKey("message") ? Convert.ToString(entry["message"]) : "";
+                            string det = entry.ContainsKey("details") ? Convert.ToString(entry["details"]) : (entry.ContainsKey("url") ? Convert.ToString(entry["url"]) : "");
+                            if (_logger != null) _logger.Write(lvl, cat, msg, det);
+                        }
+                    }
+                    else
+                    {
+                        string level = body.ContainsKey("level") ? Convert.ToString(body["level"]) : "INFO";
+                        string category = body.ContainsKey("category") ? Convert.ToString(body["category"]) : "CLIENT";
+                        string message = body.ContainsKey("message") ? Convert.ToString(body["message"]) : "";
+                        string details = body.ContainsKey("details") ? Convert.ToString(body["details"]) : "";
+                        if (_logger != null) _logger.Write(level, category, message, details);
+                    }
                     SendJson(stream, 200, new Dictionary<string, object> { { "ok", true } });
                 }
                 catch
                 {
                     SendJson(stream, 400, new Dictionary<string, object> { { "ok", false }, { "error", "Log inválido." } });
+                }
+                return;
+            }
+
+            // APIs do Banco Relacional SQLite (data/coletanea.db)
+            if (pathName == "/api/db/catalog" && req.Method == "GET")
+            {
+                if (!isLocalHost && !IsRemoteAuthorized(req))
+                {
+                    SendJson(stream, 401, new Dictionary<string, object> { { "ok", false }, { "pinRequired", true } });
+                    return;
+                }
+                try
+                {
+                    SendJson(stream, 200, _hymnDb.GetCatalog(false));
+                }
+                catch (Exception ex)
+                {
+                    if (_logger != null) _logger.Error("DB", "Erro ao consultar catálogo SQLite", ex.Message);
+                    SendJson(stream, 500, new Dictionary<string, object> { { "ok", false }, { "error", ex.Message } });
+                }
+                return;
+            }
+
+            if (pathName == "/api/db/dump" && req.Method == "GET")
+            {
+                if (!isLocalHost)
+                {
+                    SendJson(stream, 403, new Dictionary<string, object> { { "ok", false }, { "error", "Acesso local obrigatório." } });
+                    return;
+                }
+                try
+                {
+                    SendJson(stream, 200, _hymnDb.GetCatalog(true));
+                }
+                catch (Exception ex)
+                {
+                    SendJson(stream, 500, new Dictionary<string, object> { { "ok", false }, { "error", ex.Message } });
+                }
+                return;
+            }
+
+            if (pathName == "/api/db/hymn" && req.Method == "GET")
+            {
+                if (!isLocalHost && !IsRemoteAuthorized(req))
+                {
+                    SendJson(stream, 401, new Dictionary<string, object> { { "ok", false }, { "pinRequired", true } });
+                    return;
+                }
+                try
+                {
+                    long hid = 0;
+                    string idStr;
+                    if (req.Query.TryGetValue("id", out idStr)) long.TryParse(idStr, out hid);
+                    string uidStr;
+                    req.Query.TryGetValue("uid", out uidStr);
+                    Dictionary<string, object> h = _hymnDb.GetHymn(hid, uidStr);
+                    if (h == null)
+                    {
+                        SendJson(stream, 404, new Dictionary<string, object> { { "ok", false }, { "error", "Louvor não encontrado." } });
+                        return;
+                    }
+                    SendJson(stream, 200, new Dictionary<string, object> { { "ok", true }, { "hymn", h } });
+                }
+                catch (Exception ex)
+                {
+                    SendJson(stream, 500, new Dictionary<string, object> { { "ok", false }, { "error", ex.Message } });
+                }
+                return;
+            }
+
+            if (pathName == "/api/db/hymn" && req.Method == "POST")
+            {
+                if (!isLocalHost)
+                {
+                    SendJson(stream, 403, new Dictionary<string, object> { { "ok", false }, { "error", "Apenas o operador local pode alterar louvores." } });
+                    return;
+                }
+                try
+                {
+                    JavaScriptSerializer js = CreateSerializer();
+                    string rawJson = req.BodyBytes != null && req.BodyBytes.Length > 0 ? Encoding.UTF8.GetString(req.BodyBytes) : "{}";
+                    Dictionary<string, object> body = js.Deserialize<Dictionary<string, object>>(rawJson) ?? new Dictionary<string, object>();
+                    Dictionary<string, object> saved = _hymnDb.SaveHymn(body);
+                    SendJson(stream, 200, new Dictionary<string, object> { { "ok", true }, { "hymn", saved } });
+                }
+                catch (Exception ex)
+                {
+                    if (_logger != null) _logger.Error("DB", "Erro ao salvar louvor no SQLite", ex.Message);
+                    SendJson(stream, 500, new Dictionary<string, object> { { "ok", false }, { "error", ex.Message } });
+                }
+                return;
+            }
+
+            if (pathName == "/api/db/hymn/delete" && req.Method == "POST")
+            {
+                if (!isLocalHost)
+                {
+                    SendJson(stream, 403, new Dictionary<string, object> { { "ok", false }, { "error", "Apenas o operador local pode excluir louvores." } });
+                    return;
+                }
+                try
+                {
+                    JavaScriptSerializer js = CreateSerializer();
+                    string rawJson = req.BodyBytes != null && req.BodyBytes.Length > 0 ? Encoding.UTF8.GetString(req.BodyBytes) : "{}";
+                    Dictionary<string, object> body = js.Deserialize<Dictionary<string, object>>(rawJson) ?? new Dictionary<string, object>();
+                    long hid = body.ContainsKey("id") && body["id"] != null ? Convert.ToInt64(body["id"]) : 0;
+                    bool ok = _hymnDb.DeleteHymn(hid);
+                    SendJson(stream, ok ? 200 : 404, new Dictionary<string, object> { { "ok", ok } });
+                }
+                catch (Exception ex)
+                {
+                    SendJson(stream, 500, new Dictionary<string, object> { { "ok", false }, { "error", ex.Message } });
+                }
+                return;
+            }
+
+            if (pathName == "/api/db/collection" && req.Method == "POST")
+            {
+                if (!isLocalHost)
+                {
+                    SendJson(stream, 403, new Dictionary<string, object> { { "ok", false }, { "error", "Apenas o operador local pode criar coleções." } });
+                    return;
+                }
+                try
+                {
+                    JavaScriptSerializer js = CreateSerializer();
+                    string rawJson = req.BodyBytes != null && req.BodyBytes.Length > 0 ? Encoding.UTF8.GetString(req.BodyBytes) : "{}";
+                    Dictionary<string, object> body = js.Deserialize<Dictionary<string, object>>(rawJson) ?? new Dictionary<string, object>();
+                    string nm = body.ContainsKey("name") ? Convert.ToString(body["name"]) : "";
+                    string ed = body.ContainsKey("edition") ? Convert.ToString(body["edition"]) : "user";
+                    Dictionary<string, object> created = _hymnDb.CreateCollection(nm, ed);
+                    SendJson(stream, 200, new Dictionary<string, object> { { "ok", true }, { "collection", created } });
+                }
+                catch (Exception ex)
+                {
+                    SendJson(stream, 500, new Dictionary<string, object> { { "ok", false }, { "error", ex.Message } });
+                }
+                return;
+            }
+
+            if (pathName == "/api/db/assets" && req.Method == "POST")
+            {
+                if (!isLocalHost)
+                {
+                    SendJson(stream, 403, new Dictionary<string, object> { { "ok", false }, { "error", "Acesso local obrigatório." } });
+                    return;
+                }
+                try
+                {
+                    JavaScriptSerializer js = CreateSerializer();
+                    string rawJson = req.BodyBytes != null && req.BodyBytes.Length > 0 ? Encoding.UTF8.GetString(req.BodyBytes) : "{}";
+                    Dictionary<string, object> body = js.Deserialize<Dictionary<string, object>>(rawJson) ?? new Dictionary<string, object>();
+                    long cid = body.ContainsKey("collectionId") && body["collectionId"] != null ? Convert.ToInt64(body["collectionId"]) : 0;
+                    object[] mediaArr = (body.ContainsKey("media") && body["media"] is System.Collections.ArrayList) ? ((System.Collections.ArrayList)body["media"]).ToArray() : null;
+                    object[] warnArr = (body.ContainsKey("warnings") && body["warnings"] is System.Collections.ArrayList) ? ((System.Collections.ArrayList)body["warnings"]).ToArray() : null;
+                    _hymnDb.SaveCollectionAssets(cid, mediaArr, warnArr);
+                    SendJson(stream, 200, new Dictionary<string, object> { { "ok", true } });
+                }
+                catch (Exception ex)
+                {
+                    SendJson(stream, 500, new Dictionary<string, object> { { "ok", false }, { "error", ex.Message } });
+                }
+                return;
+            }
+
+            if (pathName == "/api/db/import-pptx" && req.Method == "POST")
+            {
+                if (!isLocalHost)
+                {
+                    SendJson(stream, 403, new Dictionary<string, object> { { "ok", false }, { "error", "Apenas o operador local pode importar PPTX." } });
+                    return;
+                }
+                try
+                {
+                    JavaScriptSerializer js = CreateSerializer();
+                    string rawJson = req.BodyBytes != null && req.BodyBytes.Length > 0 ? Encoding.UTF8.GetString(req.BodyBytes) : "{}";
+                    Dictionary<string, object> body = js.Deserialize<Dictionary<string, object>>(rawJson) ?? new Dictionary<string, object>();
+                    string mode = body.ContainsKey("mode") ? Convert.ToString(body["mode"]) : "update_primary";
+                    string b64 = body.ContainsKey("base64Data") ? Convert.ToString(body["base64Data"]) : "";
+                    int comma = b64.IndexOf(',');
+                    if (comma >= 0 && comma < 128) b64 = b64.Substring(comma + 1);
+                    byte[] pptxBytes = Convert.FromBase64String(b64);
+                    long colId = body.ContainsKey("collectionId") && body["collectionId"] != null ? Convert.ToInt64(body["collectionId"]) : 0;
+                    string customTitle = body.ContainsKey("customTitle") ? Convert.ToString(body["customTitle"]) : "";
+                    string edition = body.ContainsKey("edition") ? Convert.ToString(body["edition"]) : "2027";
+                    string fileName = body.ContainsKey("fileName") ? Convert.ToString(body["fileName"]) : "louvor.pptx";
+                    bool preserveCustom = !(body.ContainsKey("preserveCustom") && body["preserveCustom"] is bool && !((bool)body["preserveCustom"]));
+
+                    Dictionary<string, object> impRes = PptxImporter.ImportFromBytes(_hymnDb, pptxBytes, mode, colId, customTitle, edition, preserveCustom, fileName, _logger);
+                    SendJson(stream, 200, impRes);
+                }
+                catch (Exception ex)
+                {
+                    if (_logger != null) _logger.Error("PPTX", "Erro ao importar PPTX", ex.Message);
+                    SendJson(stream, 500, new Dictionary<string, object> { { "ok", false }, { "error", ex.Message } });
                 }
                 return;
             }
@@ -1202,45 +3122,6 @@ namespace ProjecaoICMDesktop
                 }
             }
 
-            if (pathName == "/api/data" && req.Method == "POST")
-            {
-                if (!isLocalHost)
-                {
-                    SendJson(stream, 403, new Dictionary<string, object> {
-                        { "ok", false }, { "error", "Apenas o painel local pode gravar data.json." }
-                    });
-                    return;
-                }
-                try
-                {
-                    if (req.BodyBytes == null || req.BodyBytes.Length == 0)
-                    {
-                        SendJson(stream, 400, new Dictionary<string, object> {
-                            { "ok", false }, { "error", "Corpo da requisição vazio." }
-                        });
-                        return;
-                    }
-                    string rawJson = Encoding.UTF8.GetString(req.BodyBytes);
-                    string dataFilePath = Path.Combine(_rootDir, "data", "data.json");
-                    string dataDir = Path.GetDirectoryName(dataFilePath);
-                    if (!Directory.Exists(dataDir))
-                    {
-                        Directory.CreateDirectory(dataDir);
-                    }
-                    File.WriteAllText(dataFilePath, rawJson, Encoding.UTF8);
-                    SendJson(stream, 200, new Dictionary<string, object> {
-                        { "ok", true }, { "message", "Arquivo data.json atualizado no disco com sucesso." }
-                    });
-                }
-                catch (Exception ex)
-                {
-                    SendJson(stream, 500, new Dictionary<string, object> {
-                        { "ok", false }, { "error", ex.Message }
-                    });
-                }
-                return;
-            }
-
             if (pathName == "/api/command" && req.Method == "POST")
             {
                 if (!isLocalHost && !IsRemoteAuthorized(req))
@@ -1420,7 +3301,9 @@ namespace ProjecaoICMDesktop
             string relLower = resolved.Substring(_rootPrefix.Length).ToLowerInvariant();
             if (baseName.StartsWith(".") || relLower.StartsWith("desktop" + Path.DirectorySeparatorChar) || relLower.StartsWith(".git") ||
                 baseName == "server.js" || baseName == "iniciar_com_wifi.bat" || baseName == "server_settings.json" ||
-                baseName == "updater_config.json" || baseName == "projecao_icm_log.txt" || ext == ".exe" || ext == ".cs" || ext == ".ps1")
+                baseName == "updater_config.json" || baseName == "projecao_icm_log.txt" ||
+                baseName == "coletanea.db" || baseName == "coletanea.db-wal" || baseName == "coletanea.db-shm" ||
+                ext == ".exe" || ext == ".cs" || ext == ".ps1" || ext == ".pptx")
             {
                 SendText(stream, 403, "Acesso restrito");
                 return;
@@ -1464,9 +3347,16 @@ namespace ProjecaoICMDesktop
                 }
             }
 
+            bool cacheImmutable = relLower.StartsWith("fontes" + Path.DirectorySeparatorChar) ||
+                relLower.StartsWith("bible" + Path.DirectorySeparatorChar) ||
+                baseName.Contains("jquery") || baseName.Contains("bootstrap") ||
+                baseName.Contains("fontawesome") || baseName == "reveal.js" || baseName == "popper.min.js";
+            string cacheHeader = cacheImmutable ? "Cache-Control: public, max-age=86400\r\n" : "Cache-Control: no-cache\r\n";
+
             string okHead = "HTTP/1.1 200 OK\r\n" +
                 "Content-Type: " + contentType + "\r\n" +
                 "Content-Length: " + fi.Length + "\r\n" +
+                cacheHeader +
                 "Accept-Ranges: bytes\r\n" +
                 "Connection: close\r\n\r\n";
             byte[] okBytes = Encoding.ASCII.GetBytes(okHead);
@@ -1640,7 +3530,7 @@ namespace ProjecaoICMDesktop
                 {
                     int.TryParse(clStr, out contentLength);
                 }
-                if (contentLength > 4 * 1024 * 1024) contentLength = 4 * 1024 * 1024;
+                if (contentLength > 32 * 1024 * 1024) contentLength = 32 * 1024 * 1024;
 
                 if (contentLength > 0)
                 {
@@ -2042,13 +3932,14 @@ namespace ProjecaoICMDesktop
             _server = server;
             _webRoot = webRoot;
 
-            this.Text = "Projeção ICM v2.3";
+            this.Text = "Projeção ICM v3.0";
             this.Icon = appIcon;
             this.ShowInTaskbar = true;
             this.FormBorderStyle = FormBorderStyle.FixedSingle;
             this.MaximizeBox = false;
+            this.AutoScaleMode = AutoScaleMode.Dpi;
             this.StartPosition = FormStartPosition.CenterScreen;
-            this.ClientSize = new Size(740, 492);
+            this.ClientSize = new Size(768, 504);
             this.BackColor = Color.FromArgb(14, 24, 48);
             this.ForeColor = Color.White;
             this.Font = new Font("Segoe UI", 9.5f);
@@ -2067,7 +3958,7 @@ namespace ProjecaoICMDesktop
             if (appIcon != null) picLogo.Image = appIcon.ToBitmap();
 
             Label lblTitle = new Label();
-            lblTitle.Text = "Projeção ICM HTML5  v2.3";
+            lblTitle.Text = "Projeção ICM HTML5  v3.0";
             lblTitle.Font = new Font("Segoe UI", 13.5f, FontStyle.Bold);
             lblTitle.ForeColor = Color.FromArgb(251, 191, 36);
             lblTitle.AutoSize = true;
@@ -2085,18 +3976,18 @@ namespace ProjecaoICMDesktop
             lblPortCaption.Font = new Font("Segoe UI", 9f, FontStyle.Bold);
             lblPortCaption.ForeColor = Color.FromArgb(203, 213, 225);
             lblPortCaption.AutoSize = true;
-            lblPortCaption.Location = new Point(512, 27);
+            lblPortCaption.Location = new Point(536, 27);
 
             _numPort = new NumericUpDown();
             _numPort.Minimum = 1024;
             _numPort.Maximum = 65535;
             _numPort.Value = (_server.Port >= 1024 && _server.Port <= 65535) ? _server.Port : 3000;
-            _numPort.Location = new Point(558, 24);
-            _numPort.Size = new Size(72, 26);
+            _numPort.Location = new Point(584, 24);
+            _numPort.Size = new Size(74, 26);
             _numPort.BackColor = Color.FromArgb(30, 41, 59);
             _numPort.ForeColor = Color.White;
 
-            _btnApplyPort = MakeButton("Aplicar", 636, 23, 84, 28, Color.FromArgb(37, 99, 235));
+            _btnApplyPort = MakeButton("Aplicar", 664, 23, 86, 28, Color.FromArgb(37, 99, 235));
             _btnApplyPort.Click += delegate { ApplyPortChange(); };
 
             header.Controls.AddRange(new Control[] { picLogo, lblTitle, _lblStatus, lblPortCaption, _numPort, _btnApplyPort });
@@ -2105,15 +3996,15 @@ namespace ProjecaoICMDesktop
             // Área Principal
             int y = 92;
             Label l1 = MakeSectionLabel("Painel do Operador:", 18, y);
-            _txtPanelUrl = MakeUrlBox(string.Format("http://localhost:{0}/index.html", _server.Port), 18, y + 22, 354);
-            Button btnOpenPanel = MakeButton("Abrir Painel", 380, y + 20, 112, 28, Color.FromArgb(37, 99, 235));
+            _txtPanelUrl = MakeUrlBox(string.Format("http://localhost:{0}/index.html", _server.Port), 18, y + 22, 372);
+            Button btnOpenPanel = MakeButton("Abrir Painel", 398, y + 20, 114, 28, Color.FromArgb(37, 99, 235));
             btnOpenPanel.Click += delegate { LaunchBrowser(_txtPanelUrl.Text); };
             this.Controls.AddRange(new Control[] { l1, _txtPanelUrl, btnOpenPanel });
 
             y += 64;
             Label l2 = MakeSectionLabel("Saída OBS Studio (Navegador 1920x1080):", 18, y);
-            _txtObsUrl = MakeUrlBox(string.Format("http://localhost:{0}/obs.html", _server.Port), 18, y + 22, 354);
-            Button btnCopyObs = MakeButton("Copiar OBS", 380, y + 20, 112, 28, Color.FromArgb(8, 145, 178));
+            _txtObsUrl = MakeUrlBox(string.Format("http://localhost:{0}/obs.html", _server.Port), 18, y + 22, 372);
+            Button btnCopyObs = MakeButton("Copiar OBS", 398, y + 20, 114, 28, Color.FromArgb(8, 145, 178));
             btnCopyObs.Click += delegate {
                 Clipboard.SetText(_txtObsUrl.Text);
                 btnCopyObs.Text = "Copiado!";
@@ -2126,8 +4017,8 @@ namespace ProjecaoICMDesktop
 
             y += 64;
             Label l3 = MakeSectionLabel("Controle Remoto pelo Celular (Wi-Fi):", 18, y);
-            _txtWifiUrl = MakeUrlBox("", 18, y + 22, 354);
-            Button btnCopyWifi = MakeButton("Copiar Link", 380, y + 20, 112, 28, Color.FromArgb(16, 185, 129));
+            _txtWifiUrl = MakeUrlBox("", 18, y + 22, 372);
+            Button btnCopyWifi = MakeButton("Copiar Link", 398, y + 20, 114, 28, Color.FromArgb(16, 185, 129));
             btnCopyWifi.Click += delegate {
                 Clipboard.SetText(_txtWifiUrl.Text);
                 btnCopyWifi.Text = "Copiado!";
@@ -2141,11 +4032,11 @@ namespace ProjecaoICMDesktop
             y += 64;
             Panel pinPanel = new Panel();
             pinPanel.Location = new Point(18, y);
-            pinPanel.Size = new Size(474, 54);
+            pinPanel.Size = new Size(494, 54);
             pinPanel.BackColor = Color.FromArgb(24, 38, 72);
 
             _lblPin = new Label();
-            _lblPin.Font = new Font("Segoe UI", 12f, FontStyle.Bold);
+            _lblPin.Font = new Font("Segoe UI", 11.5f, FontStyle.Bold);
             _lblPin.ForeColor = Color.FromArgb(251, 191, 36);
             _lblPin.AutoSize = true;
             _lblPin.Location = new Point(12, 7);
@@ -2156,10 +4047,10 @@ namespace ProjecaoICMDesktop
             _lblWifiCount.AutoSize = true;
             _lblWifiCount.Location = new Point(14, 31);
 
-            Button btnNewPin = MakeButton("Novo PIN", 268, 12, 94, 30, Color.FromArgb(71, 85, 105));
+            Button btnNewPin = MakeButton("Novo PIN", 280, 12, 98, 30, Color.FromArgb(71, 85, 105));
             btnNewPin.Click += delegate { _server.RegeneratePin(); };
 
-            _btnTogglePin = MakeButton("Desativar PIN", 368, 12, 96, 30, Color.FromArgb(71, 85, 105));
+            _btnTogglePin = MakeButton("Desativar PIN", 384, 12, 102, 30, Color.FromArgb(71, 85, 105));
             _btnTogglePin.Click += delegate { _server.SetPinEnabled(!_server.PinEnabled); };
 
             pinPanel.Controls.AddRange(new Control[] { _lblPin, _lblWifiCount, btnNewPin, _btnTogglePin });
@@ -2167,38 +4058,38 @@ namespace ProjecaoICMDesktop
 
             // Rodapé de ações
             y += 72;
-            Button btnTelao = MakeButton("Abrir Telão", 18, y, 110, 36, Color.FromArgb(59, 130, 246));
+            Button btnTelao = MakeButton("Abrir Telão", 18, y, 114, 36, Color.FromArgb(59, 130, 246));
             btnTelao.Click += delegate { LaunchBrowser(string.Format("http://localhost:{0}/view.html", _server.Port)); };
 
-            Button btnFolder = MakeButton("Pasta Sistema", 136, y, 116, 36, Color.FromArgb(51, 65, 85));
+            Button btnFolder = MakeButton("Pasta Sistema", 140, y, 122, 36, Color.FromArgb(51, 65, 85));
             btnFolder.Click += delegate {
                 try { Process.Start("explorer.exe", _webRoot); } catch { }
             };
 
-            Button btnHideTray = MakeButton("Bandeja", 260, y, 112, 36, Color.FromArgb(71, 85, 105));
+            Button btnHideTray = MakeButton("Bandeja", 270, y, 116, 36, Color.FromArgb(71, 85, 105));
             btnHideTray.Click += delegate { HideToTray(); };
 
-            Button btnClose = MakeButton("Encerrar", 380, y, 112, 36, Color.FromArgb(185, 28, 28));
+            Button btnClose = MakeButton("Encerrar", 394, y, 118, 36, Color.FromArgb(185, 28, 28));
             btnClose.Click += delegate { Application.Exit(); };
 
             this.Controls.AddRange(new Control[] { btnTelao, btnFolder, btnHideTray, btnClose });
 
             // Painel direito dedicado ao QR Code Wi-Fi (dimensões ajustadas para texto sem truncamento)
             Panel qrCard = new Panel();
-            qrCard.Location = new Point(508, 86);
-            qrCard.Size = new Size(214, 322);
+            qrCard.Location = new Point(528, 86);
+            qrCard.Size = new Size(222, 326);
             qrCard.BackColor = Color.FromArgb(24, 38, 72);
 
             Label lblQrTitle = new Label();
             lblQrTitle.Text = "QR Code Wi-Fi (Celular)";
             lblQrTitle.Location = new Point(0, 6);
-            lblQrTitle.Size = new Size(214, 22);
+            lblQrTitle.Size = new Size(222, 22);
             lblQrTitle.TextAlign = ContentAlignment.MiddleCenter;
             lblQrTitle.ForeColor = Color.FromArgb(251, 191, 36);
             lblQrTitle.Font = new Font("Segoe UI", 9.8f, FontStyle.Bold);
 
             Panel qrWrap = new Panel();
-            qrWrap.Location = new Point(12, 30);
+            qrWrap.Location = new Point(16, 30);
             qrWrap.Size = new Size(190, 190);
             qrWrap.BackColor = Color.White;
 
@@ -2209,7 +4100,7 @@ namespace ProjecaoICMDesktop
             qrWrap.Controls.Add(_picQr);
 
             _cmbIps = new ComboBox();
-            _cmbIps.Location = new Point(12, 226);
+            _cmbIps.Location = new Point(16, 226);
             _cmbIps.Size = new Size(190, 26);
             _cmbIps.DropDownStyle = ComboBoxStyle.DropDownList;
             _cmbIps.BackColor = Color.FromArgb(30, 41, 59);
@@ -2222,7 +4113,7 @@ namespace ProjecaoICMDesktop
             Label lblQrHint = new Label();
             lblQrHint.Text = "Conecte o celular na mesma rede Wi-Fi e aponte a câmera para controlar.";
             lblQrHint.Location = new Point(8, 256);
-            lblQrHint.Size = new Size(198, 56);
+            lblQrHint.Size = new Size(206, 60);
             lblQrHint.TextAlign = ContentAlignment.TopCenter;
             lblQrHint.ForeColor = Color.FromArgb(203, 213, 225);
             lblQrHint.Font = new Font("Segoe UI", 8.0f);
@@ -2232,22 +4123,22 @@ namespace ProjecaoICMDesktop
 
             // Painel inferior exclusivo de Atualização do Servidor (GitHub)
             Panel updatePanel = new Panel();
-            updatePanel.Location = new Point(18, 418);
-            updatePanel.Size = new Size(704, 58);
+            updatePanel.Location = new Point(18, 422);
+            updatePanel.Size = new Size(732, 62);
             updatePanel.BackColor = Color.FromArgb(24, 38, 72);
 
             _lblUpdateStatus = new Label();
-            _lblUpdateStatus.Text = "Atualização GitHub (chacalbl4ck/projectionICMv2) — data.json preservado";
+            _lblUpdateStatus.Text = "Atualização GitHub (chacalbl4ck/projectionICMv2) — coletanea.db preservado";
             _lblUpdateStatus.Location = new Point(12, 8);
-            _lblUpdateStatus.Size = new Size(424, 42);
+            _lblUpdateStatus.Size = new Size(416, 46);
             _lblUpdateStatus.ForeColor = Color.FromArgb(203, 213, 225);
-            _lblUpdateStatus.Font = new Font("Segoe UI", 8.5f);
+            _lblUpdateStatus.Font = new Font("Segoe UI", 8.4f);
             _lblUpdateStatus.TextAlign = ContentAlignment.MiddleLeft;
 
-            _btnCheckUpdate = MakeButton("Checar Atualização", 442, 13, 134, 32, Color.FromArgb(14, 116, 144));
+            _btnCheckUpdate = MakeButton("Checar Atualização", 434, 15, 140, 32, Color.FromArgb(14, 116, 144));
             _btnCheckUpdate.Click += delegate { RunCheckUpdateAsync(); };
 
-            _btnApplyUpdate = MakeButton("Atualizar & Reiniciar", 582, 13, 112, 32, Color.FromArgb(21, 128, 61));
+            _btnApplyUpdate = MakeButton("Atualizar & Reiniciar", 580, 15, 144, 32, Color.FromArgb(21, 128, 61));
             _btnApplyUpdate.Click += delegate { RunApplyUpdateAsync(); };
 
             updatePanel.Controls.AddRange(new Control[] { _lblUpdateStatus, _btnCheckUpdate, _btnApplyUpdate });
@@ -2257,7 +4148,7 @@ namespace ProjecaoICMDesktop
             Icon safeTrayIcon = trayIconImg ?? appIcon ?? SystemIcons.Application;
             _trayIcon = new NotifyIcon(_components);
             _trayIcon.Icon = safeTrayIcon;
-            _trayIcon.Text = string.Format("Projeção ICM v2.3 (Porta {0})", _server.Port);
+            _trayIcon.Text = string.Format("Projeção ICM v3.0 (Porta {0})", _server.Port);
 
             ContextMenuStrip menu = new ContextMenuStrip(_components);
             menu.Items.Add("Abrir Painel de Controle", null, delegate { LaunchBrowser(_txtPanelUrl.Text); });
@@ -2444,7 +4335,7 @@ namespace ProjecaoICMDesktop
             this.Hide();
             try
             {
-                _trayIcon.ShowBalloonTip(3000, "Projeção ICM v2.3", "Servidor ativo na bandeja do sistema (próximo ao relógio ou em ^).", ToolTipIcon.Info);
+                _trayIcon.ShowBalloonTip(3000, "Projeção ICM v3.0", "Servidor ativo na bandeja do sistema (próximo ao relógio ou em ^).", ToolTipIcon.Info);
             }
             catch { }
         }
@@ -2507,7 +4398,7 @@ namespace ProjecaoICMDesktop
             _lblStatus.Text = string.Format("● Servidor local ativo na porta {0}", _server.Port);
             _txtPanelUrl.Text = string.Format("http://localhost:{0}/index.html", _server.Port);
             _txtObsUrl.Text = string.Format("http://localhost:{0}/obs.html", _server.Port);
-            if (_trayIcon != null) _trayIcon.Text = string.Format("Projeção ICM v2.3 (Porta {0})", _server.Port);
+            if (_trayIcon != null) _trayIcon.Text = string.Format("Projeção ICM v3.0 (Porta {0})", _server.Port);
             if (_numPort != null && _numPort.Value != _server.Port && _server.Port >= 1024 && _server.Port <= 65535)
                 _numPort.Value = _server.Port;
             int count = _server.RemotesCount;
@@ -2586,7 +4477,7 @@ namespace ProjecaoICMDesktop
         private void RunApplyUpdateAsync()
         {
             DialogResult confirm = MessageBox.Show(
-                "Deseja baixar os arquivos mais recentes de chacalbl4ck/projectionICMv2 e reiniciar o sistema?\n\nSeu acervo (data/data.json), configurações e logs serão preservados.",
+                "Deseja baixar os arquivos mais recentes de chacalbl4ck/projectionICMv2 e reiniciar o sistema?\n\nSeu banco de louvores (coletanea.db), configurações e logs serão preservados.",
                 "Atualizar Sistema",
                 MessageBoxButtons.YesNo,
                 MessageBoxIcon.Question);
@@ -2595,7 +4486,7 @@ namespace ProjecaoICMDesktop
             _btnCheckUpdate.Enabled = false;
             _btnApplyUpdate.Enabled = false;
             _lblUpdateStatus.ForeColor = Color.FromArgb(251, 191, 36);
-            _lblUpdateStatus.Text = "Baixando atualização e substituindo arquivos (preservando data.json)...";
+            _lblUpdateStatus.Text = "Baixando atualização e substituindo arquivos (preservando coletanea.db)...";
 
             ThreadPool.QueueUserWorkItem(delegate {
                 UpdateApplyResult appRes = SystemUpdater.DownloadAndApply(_webRoot, _server.Logger);
@@ -2667,14 +4558,25 @@ namespace ProjecaoICMDesktop
             try
             {
                 Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+                return;
             }
             catch { }
+            string[] browsers = new string[] { "msedge.exe", "chrome.exe" };
+            for (int i = 0; i < browsers.Length; i++)
+            {
+                try
+                {
+                    Process.Start(new ProcessStartInfo(browsers[i], url) { UseShellExecute = true });
+                    return;
+                }
+                catch { }
+            }
         }
     }
 
     static class Program
     {
-        private const string BundleVersion = "2.3";
+        private const string BundleVersion = "3.0";
 
         [STAThread]
         static int Main(string[] args)
@@ -2735,7 +4637,7 @@ namespace ProjecaoICMDesktop
                 try
                 {
                     server.Start(settings.Port);
-                    sysLogger.Info("SERVER", "Servidor desktop v2.3 iniciado", string.Format("porta={0}, pinEnabled={1}, webRoot={2}", server.Port, settings.PinEnabled, webRoot));
+                    sysLogger.Info("SERVER", "Servidor desktop v3.0 iniciado", string.Format("porta={0}, pinEnabled={1}, webRoot={2}", server.Port, settings.PinEnabled, webRoot));
                     try
                     {
                         Directory.CreateDirectory(Path.GetDirectoryName(portFile));
@@ -2823,7 +4725,7 @@ namespace ProjecaoICMDesktop
             string exeDir = AppDomain.CurrentDomain.BaseDirectory;
             if (File.Exists(Path.Combine(exeDir, "index.html")) &&
                 File.Exists(Path.Combine(exeDir, "view.html")) &&
-                File.Exists(Path.Combine(exeDir, "data", "data.json")))
+                File.Exists(Path.Combine(exeDir, "data", "coletanea.db")))
             {
                 return exeDir;
             }
@@ -2865,9 +4767,19 @@ namespace ProjecaoICMDesktop
                         string parent = Path.GetDirectoryName(destPath);
                         if (!Directory.Exists(parent)) Directory.CreateDirectory(parent);
 
-                        // Preserva alterações locais do usuário em data.json se já existirem no computador
-                        if (entry.FullName.Replace('\\', '/').Equals("data/data.json", StringComparison.OrdinalIgnoreCase) && File.Exists(destPath))
+                        string relNorm = entry.FullName.Replace('\\', '/');
+                        // Preserva alterações locais do usuário em data.json e mescla SQLite coletanea.db sem perder edições
+                        if (relNorm.Equals("data/data.json", StringComparison.OrdinalIgnoreCase) && File.Exists(destPath))
                             continue;
+
+                        if (relNorm.Equals("data/coletanea.db", StringComparison.OrdinalIgnoreCase) && File.Exists(destPath))
+                        {
+                            string incPath = destPath + ".incoming";
+                            entry.ExtractToFile(incPath, true);
+                            SqliteHymnRepository.MergeIncomingDatabase(destPath, incPath, null);
+                            try { File.Delete(incPath); } catch { }
+                            continue;
+                        }
 
                         entry.ExtractToFile(destPath, true);
                     }
@@ -2943,22 +4855,30 @@ namespace ProjecaoICMDesktop
                 Icon winLarge = LoadEmbeddedAppIcon(new Size(48, 48));
                 AssertTrue(winLarge != null && winLarge.Width == 48 && winLarge.Height == 48, "app_icon.ico 48x48 inválido");
                 AssertTrue(MainForm.IsOwnNotifyIconEntry(@"C:\Apps\ProjecaoICM.exe", "Outro", @"C:\Apps\ProjecaoICM.exe"), "IsOwnNotifyIconEntry exact failed");
-                AssertTrue(MainForm.IsOwnNotifyIconEntry(@"{6D809377}\ProjecaoICM\ProjecaoICM.exe", "Projeção ICM v2.3", @"C:\Apps\ProjecaoICM.exe"), "IsOwnNotifyIconEntry knownfolder failed");
-                AssertTrue(!MainForm.IsOwnNotifyIconEntry(@"C:\Apps\AnyDesk.exe", "Projeção ICM v2.3", @"C:\Apps\ProjecaoICM.exe"), "IsOwnNotifyIconEntry false positive");
+                AssertTrue(MainForm.IsOwnNotifyIconEntry(@"{6D809377}\ProjecaoICM\ProjecaoICM.exe", "Projeção ICM v3.0", @"C:\Apps\ProjecaoICM.exe"), "IsOwnNotifyIconEntry knownfolder failed");
+                AssertTrue(!MainForm.IsOwnNotifyIconEntry(@"C:\Apps\AnyDesk.exe", "Projeção ICM v3.0", @"C:\Apps\ProjecaoICM.exe"), "IsOwnNotifyIconEntry false positive");
                 Console.WriteLine("   PASS: Icones embutidos OK (Tray=" + trayCrisp.Width + "x" + trayCrisp.Height + ", Win=" + winLarge.Width + "x" + winLarge.Height + ")");
 
-                Console.WriteLine("2) Verificando recurso app_bundle.zip e extração portátil...");
+                Console.WriteLine("2) Verificando recurso app_bundle.zip e extração portátil (100% offline)...");
                 string tempRoot = Path.Combine(Path.GetTempPath(), "projecao_icm_selftest_" + Guid.NewGuid().ToString("N"));
                 try
                 {
                     ExtractEmbeddedBundle(tempRoot);
-                    AssertTrue(File.Exists(Path.Combine(tempRoot, "index.html")), "index.html ausente no bundle");
-                    AssertTrue(File.Exists(Path.Combine(tempRoot, "view.html")), "view.html ausente no bundle");
-                    AssertTrue(File.Exists(Path.Combine(tempRoot, "obs.html")), "obs.html ausente no bundle");
-                    AssertTrue(File.Exists(Path.Combine(tempRoot, "controle.html")), "controle.html ausente no bundle");
-                    AssertTrue(File.Exists(Path.Combine(tempRoot, "data", "data.json")), "data/data.json ausente no bundle");
-                    AssertTrue(File.Exists(Path.Combine(tempRoot, "bible", "acf.js")), "bible/acf.js ausente no bundle");
-                    AssertTrue(File.Exists(Path.Combine(tempRoot, "imagens", "ProjecaoICM.ico")), "ProjecaoICM.ico ausente no bundle");
+                    string[] requiredDeps = new string[] {
+                        "index.html", "view.html", "obs.html", "controle.html",
+                        "data/coletanea.db", "bible/acf.js", "bible/nvi.js",
+                        "css/bootstrap.min.css", "css/fa-svg-with-js.css", "css/perfect-scrollbar.css",
+                        "css/reveal.css", "css/style.css", "css/view.css",
+                        "js/jquery-3.3.1.min.js", "js/popper.min.js", "js/bootstrap.min.js",
+                        "js/fontawesome-all.min.js", "js/perfect-scrollbar.js", "js/reveal.js",
+                        "js/bible.js", "js/core.js", "js/modules/storage.js", "js/modules/hymn_editor.js",
+                        "fontes/fonts.css", "imagens/ProjecaoICM.ico", "imagens/madeira_bg.jpg"
+                    };
+                    for (int ri = 0; ri < requiredDeps.Length; ri++)
+                    {
+                        string depPath = Path.Combine(tempRoot, requiredDeps[ri].Replace('/', Path.DirectorySeparatorChar));
+                        AssertTrue(File.Exists(depPath), "Dependência ausente no bundle: " + requiredDeps[ri]);
+                    }
 
                     Console.WriteLine("   PASS: Bundle completo extraído e validado.");
 
@@ -3012,10 +4932,6 @@ namespace ProjecaoICMDesktop
                         AssertTrue(rLib.StartsWith("HTTP/1.1 200"), "POST /api/library falhou");
                         string rLibGet = DispatchMockHttp(srv, "GET", "/api/library?pin=4242", "192.168.1.50", null, null, false);
                         AssertTrue(rLibGet.StartsWith("HTTP/1.1 200") && rLibGet.Contains("Hino 1"), "GET /api/library falhou");
-
-                        string rDataPost = DispatchMockHttp(srv, "POST", "/api/data", "127.0.0.1", null, "[{\"name\":\"Louvores Teste\",\"songs\":[]}]", false);
-                        AssertTrue(rDataPost.StartsWith("HTTP/1.1 200"), "POST /api/data falhou");
-                        AssertTrue(File.Exists(Path.Combine(tempRoot, "data", "data.json")), "Arquivo data.json deveria existir apos POST /api/data");
 
                         string rPin = DispatchMockHttp(srv, "POST", "/api/pin", "127.0.0.1", null, "{\"pin\":\"9191\",\"pinEnabled\":true}", false);
                         AssertTrue(rPin.StartsWith("HTTP/1.1 200") && rPin.Contains("9191"), "POST /api/pin falhou");
@@ -3073,14 +4989,44 @@ namespace ProjecaoICMDesktop
                     string recycleLogDir = Path.Combine(tempRoot, "recycle_test");
                     SystemFileLogger expLogger = new SystemFileLogger(recycleLogDir);
                     Directory.CreateDirectory(recycleLogDir);
-                    File.WriteAllText(expLogger.LogPath, "# ===== PROJECAO ICM v2.3 =====\r\n# LOG_CREATED_AT=" + DateTime.UtcNow.AddDays(-6).ToString("o") + "\r\n# RECYCLE_DAYS=5\r\nantigo\r\n", Encoding.UTF8);
+                    File.WriteAllText(expLogger.LogPath, "# ===== PROJECAO ICM v3.0 =====\r\n# LOG_CREATED_AT=" + DateTime.UtcNow.AddDays(-6).ToString("o") + "\r\n# RECYCLE_DAYS=5\r\nantigo\r\n", Encoding.UTF8);
                     bool recycled = expLogger.RecycleIfExpired();
                     AssertTrue(recycled && !File.ReadAllText(expLogger.LogPath).Contains("antigo"), "Log com > 5 dias deveria ser reciclado");
 
                     ServerSettingsManager.SaveSettings(tempRoot, 3155, false, false);
                     ServerSettings reRead = ServerSettingsManager.LoadSettings(tempRoot, false);
                     AssertTrue(reRead.Port == 3155 && !reRead.PinEnabled, "Persistência de porta e PIN falhou");
-                    Console.WriteLine("   PASS: Updater seguro, log 5 dias e configurações persistentes validados.");
+
+                    using (ProjectionHttpServer dbSrv = new ProjectionHttpServer(tempRoot, "4242", true))
+                    {
+                        dbSrv.PersistAppDataSettings = false;
+                        string rCat = DispatchMockHttp(dbSrv, "GET", "/api/db/catalog", "127.0.0.1", null, null, false);
+                        AssertTrue(rCat.StartsWith("HTTP/1.1 200") && rCat.Contains("Coletânea Principal"), "GET /api/db/catalog falhou");
+                        string rHymn = DispatchMockHttp(dbSrv, "GET", "/api/db/hymn?id=1", "127.0.0.1", null, null, false);
+                        AssertTrue(rHymn.StartsWith("HTTP/1.1 200") && rHymn.Contains("\"slides\""), "GET /api/db/hymn falhou");
+                        string saveBody = "{\"collectionId\":1,\"title\":\"999 - LOUVOR TESTE SQLITE\",\"slides\":[{\"role\":\"verse\",\"rawText\":\"LINHA 1\\nLINHA 2\",\"renderedHtml\":\"LINHA 1<br>LINHA 2\",\"annotations\":[{\"kind\":\"bis\",\"label\":\"BIS\",\"lineStart\":0,\"lineEnd\":1,\"small\":true}]}]}";
+                        string rSave = DispatchMockHttp(dbSrv, "POST", "/api/db/hymn", "127.0.0.1", null, saveBody, false);
+                        AssertTrue(rSave.StartsWith("HTTP/1.1 200") && rSave.Contains("LOUVOR TESTE SQLITE") && rSave.Contains("\"isCustomEdited\":true"), "POST /api/db/hymn falhou");
+                        string rBlockDb = DispatchMockHttp(dbSrv, "GET", "/data/coletanea.db", "127.0.0.1", null, null, false);
+                        AssertTrue(rBlockDb.StartsWith("HTTP/1.1 403"), "Acesso direto HTTP ao coletanea.db deveria retornar 403");
+
+                        // Testa importação PPTX nativa (ZIP em memória com rightBrace + BIS + CORO)
+                        byte[] samplePptx;
+                        using (MemoryStream pms = new MemoryStream())
+                        {
+                            using (ZipArchive pzip = new ZipArchive(pms, ZipArchiveMode.Create, true))
+                            {
+                                string s1Xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><p:sld xmlns:p=\"" + "http://schemas.openxmlformats.org/presentationml/2006/main" + "\" xmlns:a=\"" + "http://schemas.openxmlformats.org/drawingml/2006/main" + "\"><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>999 - TESTE PPTX</a:t></a:r></a:p></p:txBody></p:sp><p:sp><p:spPr><a:xfrm><a:off x=\"1000\" y=\"1000000\"/><a:ext cx=\"5000000\" cy=\"2000000\"/></a:xfrm><a:prstGeom prst=\"rect\"/></p:spPr><p:txBody><a:p><a:r><a:rPr i=\"1\"><a:solidFill><a:srgbClr val=\"FFFF66\"/></a:solidFill></a:rPr><a:t>CORO</a:t></a:r></a:p><a:p><a:r><a:t>GLORIA A JESUS</a:t></a:r></a:p></p:txBody></p:sp><p:sp><p:spPr><a:xfrm><a:off x=\"6000000\" y=\"1900000\"/><a:ext cx=\"200000\" cy=\"1000000\"/></a:xfrm><a:prstGeom prst=\"rightBrace\"/></p:spPr></p:sp><p:sp><p:spPr><a:xfrm><a:off x=\"6300000\" y=\"2100000\"/><a:ext cx=\"600000\" cy=\"500000\"/></a:xfrm><a:prstGeom prst=\"rect\"/></p:spPr><p:txBody><a:p><a:r><a:t>BIS</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>";
+                                ZipArchiveEntry se = pzip.CreateEntry("ppt/slides/slide1.xml");
+                                using (StreamWriter sw = new StreamWriter(se.Open(), Encoding.UTF8)) sw.Write(s1Xml);
+                            }
+                            samplePptx = pms.ToArray();
+                        }
+                        string pptxJson = "{\"mode\":\"add_hymn\",\"collectionId\":1,\"fileName\":\"teste.pptx\",\"base64Data\":\"" + Convert.ToBase64String(samplePptx) + "\"}";
+                        string rPptx = DispatchMockHttp(dbSrv, "POST", "/api/db/import-pptx", "127.0.0.1", null, pptxJson, false);
+                        AssertTrue(rPptx.StartsWith("HTTP/1.1 200") && rPptx.Contains("\"importedCount\":1") && rPptx.Contains("999 - TESTE PPTX") && rPptx.Contains("chave-bis"), "POST /api/db/import-pptx falhou");
+                    }
+                    Console.WriteLine("   PASS: Updater seguro, banco SQLite (coletanea.db), importador PPTX, log 5 dias e configurações persistentes validados.");
                 }
                 finally
                 {

@@ -53,9 +53,11 @@
       border-top: 1px dashed var(--border-soft);
       font-size: 0.85rem;
       color: #9aa5b5;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
+      white-space: normal;
+      word-wrap: break-word;
+      overflow-wrap: break-word;
+      max-height: 44px;
+      overflow-y: auto;
     }
     .btn-live-action {
       min-height: 44px;
@@ -120,9 +122,13 @@
       margin-bottom: 10px;
     }
     .tab-pill-btn {
-      flex: 1;
+      flex: 1 1 0;
+      min-width: 0;
       border-radius: 8px;
       font-weight: 600;
+      font-size: 0.84rem;
+      white-space: nowrap;
+      padding: 0.42rem 0.35rem;
     }
   </style>
 </head>
@@ -164,7 +170,7 @@
     <div class="tab-pill-row">
       <button type="button" id="rmTabBtnLive" class="btn btn-sm btn-primary tab-pill-btn"><i class="fas fa-tv mr-1"></i> Ao Vivo</button>
       <button type="button" id="rmTabBtnQueue" class="btn btn-sm btn-outline-secondary tab-pill-btn"><i class="fas fa-list-ul mr-1"></i> Fila &amp; Acervo</button>
-      <button type="button" id="rmTabBtnBible" class="btn btn-sm btn-outline-secondary tab-pill-btn"><i class="fas fa-bible mr-1"></i> Bíblia</button>
+      <button type="button" id="rmTabBtnBible" class="btn btn-sm btn-outline-secondary tab-pill-btn"><i class="fas fa-book mr-1"></i> Bíblia</button>
     </div>
 
     <!-- ABA 1: AO VIVO -->
@@ -268,7 +274,7 @@
     <section id="rmTabBible" style="display:none;">
       <div class="remote-card">
         <div class="d-flex justify-content-between align-items-center mb-2">
-          <h6 class="text-warning mb-0"><i class="fas fa-bible mr-1"></i> Adicionar Texto Bíblico</h6>
+          <h6 class="text-warning mb-0"><i class="fas fa-book mr-1"></i> Adicionar Texto Bíblico</h6>
           <select id="rmBibleVersion" class="form-control form-control-sm bg-dark text-light border-secondary" style="width: auto; min-width: 90px;">
             <option value="acf">ACF</option>
             <option value="nvi">NVI</option>

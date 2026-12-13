@@ -773,7 +773,15 @@
         if (tipo === 'song') {
             if (!isNaN(fId) && dados[fId] && dados[fId].songs && dados[fId].songs[iId]) {
                 var activeInfo = (typeof obterInfoSlideAtivo === 'function') ? obterInfoSlideAtivo(projecaoAtiva) : null;
+                var songItem = dados[fId].songs[iId];
                 projecao.push({ id: iId, folderId: fId, type: 's' });
+                if (!Array.isArray(songItem.slides) && !songItem.content && typeof HymnDB !== 'undefined') {
+                    HymnDB.ensureSongLoaded(songItem).then(function() {
+                        if (typeof reloadProjectionList === 'function') reloadProjectionList(activeInfo);
+                        enviarEstadoRemoto(true);
+                    });
+                    return;
+                }
                 if (typeof reloadProjectionList === 'function') reloadProjectionList(activeInfo);
             }
             return;

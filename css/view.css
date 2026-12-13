@@ -18,15 +18,60 @@
   font-size: 76.8px;
 }
 
+.reveal .verse-text {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  line-height: 1.25;
+}
+
+.reveal .lyric-plain-block {
+  display: block;
+  text-align: center;
+}
+
+.reveal .verse-text blockquote + blockquote,
+.reveal .verse-text .lyric-plain-block + blockquote,
+.reveal .verse-text blockquote + .lyric-plain-block {
+  margin-top: 22px;
+}
+
 .reveal blockquote {
   display: inline-block;
   position: relative;
   width: auto;
   margin: 0 auto;
-  padding: 0;
+  padding: 0 18px 0 0;
   font-style: normal;
   background: none;
   box-shadow: none;
+}
+
+/* Chaves flexíveis geradas pelo banco estruturado (ex: [H], [M], BIS, 2X..6X personalizados) */
+blockquote.chave-custom::before {
+  content: '';
+  position: absolute;
+  left: calc(100% + 4px);
+  top: 4px;
+  bottom: 4px;
+  width: 24px;
+  border-top: 5px solid #ffffff;
+  border-bottom: 5px solid #ffffff;
+  border-right: 5px solid #ffffff;
+  border-radius: 0 18px 18px 0;
+}
+
+blockquote.chave-custom::after {
+  content: attr(data-rep);
+  position: absolute;
+  left: calc(100% + 40px);
+  top: 50%;
+  transform: translateY(-50%);
+  color: #ffff66;
+  font-style: italic;
+  font-weight: bold;
+  font-size: 0.72em;
+  white-space: nowrap;
 }
 
 blockquote.chave-bis,

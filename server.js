@@ -7,8 +7,9 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
+const { execFileSync } = require('child_process');
 
-const SYSTEM_VERSION = '2.3';
+const SYSTEM_VERSION = '3.0';
 const GITHUB_OWNER = 'chacalbl4ck';
 const GITHUB_REPO = 'projectionICMv2';
 const GITHUB_BRANCH = 'main';
@@ -334,8 +335,8 @@ function createAppServer(options) {
 
         const rel = path.relative(rootDir, resolved);
         const baseName = path.basename(resolved).toLowerCase();
-        // Protege scripts de servidor/lote, configurações sensíveis, logs e arquivos ocultos (.git, etc.)
-        if (rel.startsWith('..') || baseName.startsWith('.') || baseName === 'server.js' || baseName === 'iniciar_com_wifi.bat' || baseName === 'server_settings.json' || baseName === 'updater_config.json' || baseName === 'projecao_icm_log.txt') {
+        // Protege scripts de servidor/lote, configurações sensíveis, logs, banco SQLite e arquivos ocultos (.git, etc.)
+        if (rel.startsWith('..') || baseName.startsWith('.') || baseName === 'server.js' || baseName === 'iniciar_com_wifi.bat' || baseName === 'server_settings.json' || baseName === 'updater_config.json' || baseName === 'projecao_icm_log.txt' || baseName === 'coletanea.db' || baseName === 'coletanea.db-wal' || baseName === 'coletanea.db-shm' || baseName.endsWith('.pptx')) {
             res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
             res.end('Acesso restrito');
             return;
@@ -378,6 +379,27 @@ function createAppServer(options) {
             });
             fs.createReadStream(resolved).pipe(res);
         });
+    }
+
+    function runDbHelper(cmdName, payloadObj) {
+        const dbPath = path.join(rootDir, 'data', 'coletanea.db');
+        const cliScript = path.join(rootDir, 'tools', 'db_cli.py');
+        const inputStr = payloadObj ? JSON.stringify(payloadObj) : '';
+        const bins = process.platform === 'win32' ? ['python', 'python3'] : ['python3', 'python'];
+        let lastErr = null;
+        for (let i = 0; i < bins.length; i++) {
+            try {
+                const out = execFileSync(bins[i], [cliScript, cmdName, dbPath], {
+                    input: inputStr,
+                    encoding: 'utf8',
+                    maxBuffer: 32 * 1024 * 1024
+                });
+                return JSON.parse(out);
+            } catch (err) {
+                lastErr = err;
+            }
+        }
+        throw lastErr || new Error('Python/SQLite helper indisponível em server.js');
     }
 
     const server = http.createServer(async (req, res) => {
@@ -467,6 +489,91 @@ function createAppServer(options) {
                 return sendJson(res, 200, { ok: true });
             } catch (e) {
                 return sendJson(res, 400, { ok: false, error: 'Log inválido.' });
+            }
+        }
+
+        // Endpoints do Banco Relacional SQLite (data/coletanea.db)
+        if (pathname === '/api/db/catalog' && req.method === 'GET') {
+            if (!isLocalHost && !isRemoteAuthorized(req, parsedUrl)) {
+                return sendJson(res, 401, { ok: false, pinRequired: true });
+            }
+            try {
+                return sendJson(res, 200, runDbHelper('catalog'));
+            } catch (err) {
+                return sendJson(res, 500, { ok: false, error: err.message });
+            }
+        }
+
+        if (pathname === '/api/db/dump' && req.method === 'GET') {
+            if (!isLocalHost) return sendJson(res, 403, { ok: false, error: 'Acesso local obrigatório.' });
+            try {
+                return sendJson(res, 200, runDbHelper('dump'));
+            } catch (err) {
+                return sendJson(res, 500, { ok: false, error: err.message });
+            }
+        }
+
+        if (pathname === '/api/db/hymn' && req.method === 'GET') {
+            if (!isLocalHost && !isRemoteAuthorized(req, parsedUrl)) {
+                return sendJson(res, 401, { ok: false, pinRequired: true });
+            }
+            try {
+                const id = parseInt(parsedUrl.searchParams.get('id') || '0', 10) || 0;
+                const uid = parsedUrl.searchParams.get('uid') || '';
+                const result = runDbHelper('get_hymn', { id, uid });
+                return sendJson(res, result.ok ? 200 : 404, result);
+            } catch (err) {
+                return sendJson(res, 500, { ok: false, error: err.message });
+            }
+        }
+
+        if (pathname === '/api/db/hymn' && req.method === 'POST') {
+            if (!isLocalHost) return sendJson(res, 403, { ok: false, error: 'Apenas o operador local pode alterar louvores.' });
+            try {
+                const body = await readJsonBody(req, 4 * 1024 * 1024);
+                return sendJson(res, 200, runDbHelper('save_hymn', body));
+            } catch (err) {
+                return sendJson(res, 500, { ok: false, error: err.message });
+            }
+        }
+
+        if (pathname === '/api/db/hymn/delete' && req.method === 'POST') {
+            if (!isLocalHost) return sendJson(res, 403, { ok: false, error: 'Apenas o operador local pode excluir louvores.' });
+            try {
+                const body = await readJsonBody(req, 4096);
+                return sendJson(res, 200, runDbHelper('delete_hymn', body));
+            } catch (err) {
+                return sendJson(res, 500, { ok: false, error: err.message });
+            }
+        }
+
+        if (pathname === '/api/db/collection' && req.method === 'POST') {
+            if (!isLocalHost) return sendJson(res, 403, { ok: false, error: 'Apenas o operador local pode criar coleções.' });
+            try {
+                const body = await readJsonBody(req, 65536);
+                return sendJson(res, 200, runDbHelper('create_collection', body));
+            } catch (err) {
+                return sendJson(res, 500, { ok: false, error: err.message });
+            }
+        }
+
+        if (pathname === '/api/db/assets' && req.method === 'POST') {
+            if (!isLocalHost) return sendJson(res, 403, { ok: false, error: 'Acesso local obrigatório.' });
+            try {
+                const body = await readJsonBody(req, 8 * 1024 * 1024);
+                return sendJson(res, 200, runDbHelper('save_assets', body));
+            } catch (err) {
+                return sendJson(res, 500, { ok: false, error: err.message });
+            }
+        }
+
+        if (pathname === '/api/db/import-pptx' && req.method === 'POST') {
+            if (!isLocalHost) return sendJson(res, 403, { ok: false, error: 'Apenas o operador local pode importar PPTX.' });
+            try {
+                const body = await readJsonBody(req, 32 * 1024 * 1024);
+                return sendJson(res, 200, runDbHelper('import_pptx', body));
+            } catch (err) {
+                return sendJson(res, 500, { ok: false, error: err.message });
             }
         }
 
@@ -661,28 +768,6 @@ function createAppServer(options) {
                     return sendJson(res, 401, { ok: false, pinRequired: true });
                 }
                 return sendJson(res, 200, { ok: true, library: latestLibrary });
-            }
-        }
-
-        // Grava data/data.json diretamente no disco (persistência permanente de acervo de louvores)
-        if (pathname === '/api/data' && req.method === 'POST') {
-            if (!isLocalHost) {
-                return sendJson(res, 403, { ok: false, error: 'Apenas o painel local pode gravar data.json.' });
-            }
-            try {
-                const body = await readJsonBody(req, 20 * 1024 * 1024);
-                if (!body || (!Array.isArray(body) && !body.data && !body.pastas && !body.songs)) {
-                    return sendJson(res, 400, { ok: false, error: 'Estrutura de dados inválida.' });
-                }
-                const dataFilePath = path.join(rootDir, 'data', 'data.json');
-                const dataDir = path.dirname(dataFilePath);
-                if (!fs.existsSync(dataDir)) {
-                    fs.mkdirSync(dataDir, { recursive: true });
-                }
-                fs.writeFileSync(dataFilePath, JSON.stringify(body, null, 2), 'utf8');
-                return sendJson(res, 200, { ok: true, message: 'Arquivo data.json atualizado no disco com sucesso.' });
-            } catch (err) {
-                return sendJson(res, 500, { ok: false, error: err.message || 'Erro ao gravar arquivo data.json.' });
             }
         }
 

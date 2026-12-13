@@ -284,7 +284,8 @@ a{
 }
 
 #tree_list1{
-    height: 58vh;
+    height: calc(100vh - 280px);
+    min-height: 220px;
     overflow-x: hidden !important;
     overflow-y: auto !important;    
 }
@@ -296,7 +297,8 @@ a{
 
 #scrollblock{
     position: relative;
-    height: 74vh; 
+    height: calc(100vh - 210px);
+    min-height: 240px;
     overflow-x: hidden !important;
     overflow-y: auto !important;
 }
@@ -374,6 +376,8 @@ a{
 
 .warning-container{
   width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
 }
 
 .warning-bg{  
@@ -448,12 +452,27 @@ a{
 
 /* Config model */
 #confModal .modal-dialog{
-  max-width: 80% !important;  
+  max-width: min(92vw, 900px) !important;
+}
+
+#confModal .modal-body{
+  max-height: 74vh;
+  overflow-y: auto;
+}
+
+#confModal .nav-tabs{
+  flex-wrap: wrap;
 }
 
 #conteudoAbaConfig .container{
-  min-height: 35vh;
-  height: 35vh;
+  min-height: 240px;
+  height: auto;
+  padding-bottom: 12px;
+}
+
+.modal-body{
+  max-height: 78vh;
+  overflow-y: auto;
 }
 
 #confModal .modal-dialog .modal-content{

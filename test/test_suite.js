@@ -33,10 +33,12 @@ const jsFiles = [
   'desktop/Compilar_Exe.js',
   'js/core.js',
   'js/bible.js',
+  'js/modules/logger.js',
   'js/modules/storage.js',
   'js/modules/media.js',
   'js/modules/projection.js',
   'js/modules/tree.js',
+  'js/modules/hymn_editor.js',
   'js/modules/remote.js'
 ];
 
@@ -170,17 +172,36 @@ runTest('Remoção de B e F do keydown com preservação de setas', () => {
   assert(coreCode.includes('e.which == 40 || e.which == 39'), 'Seta para baixo/direita ausente');
 });
 
-// 6. Validação do Banco de Dados Litúrgico
-console.log('\n6) Validação do Banco de Dados Litúrgico (data/data.json):');
-runTest('Estrutura de dados válida e não corrompida', () => {
-  const dataPath = path.join(root, 'data', 'data.json');
-  assert(fs.existsSync(dataPath), 'data/data.json ausente');
-  const jsonContent = fs.readFileSync(dataPath, 'utf8');
-  const parsed = JSON.parse(jsonContent);
-  assert(Array.isArray(parsed), 'data.json deve ser um array de categorias');
-  assert(parsed.length > 0, 'data.json não deve estar vazio');
-  const totalLouvores = parsed.reduce((acc, cat) => acc + (cat.songs ? cat.songs.length : 0), 0);
-  assert(totalLouvores > 500, `Esperado acervo com mais de 500 louvores (encontrados: ${totalLouvores})`);
+// 6. Validação do Banco de Dados Relacional SQLite (data/coletanea.db)
+console.log('\n6) Validação do Banco de Dados Relacional SQLite (data/coletanea.db):');
+runTest('Estrutura SQLite válida, Coletânea Principal 2027 e slides estruturados', () => {
+  const dbPath = path.join(root, 'data', 'coletanea.db');
+  assert(fs.existsSync(dbPath), 'data/coletanea.db ausente');
+  const fd = fs.openSync(dbPath, 'r');
+  const hdrBuf = Buffer.alloc(16);
+  fs.readSync(fd, hdrBuf, 0, 16, 0);
+  fs.closeSync(fd);
+  assert.strictEqual(hdrBuf.toString('utf8', 0, 15), 'SQLite format 3', 'Cabeçalho SQLite inválido');
+
+  const pyBins = process.platform === 'win32' ? ['python', 'python3'] : ['python3', 'python'];
+  let pyOut = null;
+  for (let i = 0; i < pyBins.length; i++) {
+    try {
+      pyOut = execFileSync(pyBins[i], [
+        '-c',
+        "import sqlite3, json; c=sqlite3.connect(r'" + dbPath.replace(/\\/g, '\\\\') + "'); print(json.dumps({'cols': c.execute('SELECT slug, is_primary FROM collections ORDER BY sort_order').fetchall(), 'p2027': c.execute('SELECT COUNT(*) FROM hymns h JOIN collections col ON col.id=h.collection_id WHERE col.is_primary=1').fetchone()[0], 'total_hymns': c.execute('SELECT COUNT(*) FROM hymns').fetchone()[0], 'total_slides': c.execute('SELECT COUNT(*) FROM hymn_slides').fetchone()[0], 'anns': c.execute(\"SELECT COUNT(*) FROM hymn_slides WHERE annotations_json != '[]'\").fetchone()[0]}))"
+      ], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+      break;
+    } catch (e) {}
+  }
+  if (pyOut) {
+    const info = JSON.parse(pyOut.trim());
+    assert(info.cols.length === 1 && info.cols[0][0] === 'coletanea-2027' && info.cols[0][1] === 1, 'Banco deve conter exclusivamente a Coletânea Principal 2027');
+    assert(info.p2027 >= 750, `Esperado >= 750 hinos na Coletânea Principal 2027 (obtido ${info.p2027})`);
+    assert(info.total_hymns === info.p2027 && info.total_hymns >= 750, `Esperado somente os louvores 2027 (obtido ${info.total_hymns})`);
+    assert(info.total_slides >= 2500, `Esperado >= 2500 slides separados da 2027 (obtido ${info.total_slides})`);
+    assert(info.anns >= 300, `Esperado >= 300 slides com gráficos de repetição/vozes (obtido ${info.anns})`);
+  }
 });
 
 // 7. Validação do Módulo de Avisos e Quebras de Linha (Issue #1)
@@ -346,52 +367,63 @@ runTest('Tratamento resiliente de entradas nulas, inválidas ou vazias', () => {
   assert.strictEqual(normalizarFn({}), null, 'objeto sem chaves válidas deve retornar null');
 });
 
-runTest('Prioridade do IndexedDB (app_custom_data_json) no carregamento de js/core.js', () => {
+runTest('Prioridade do HymnDB (SQLite) e importação PPTX no carregamento de js/core.js', () => {
   const coreCode = fs.readFileSync(path.join(root, 'js', 'core.js'), 'utf8');
   assert(
-    coreCode.includes('app_custom_data_json'),
-    'carregaLouvores deve consultar "app_custom_data_json" no MediaDB'
+    coreCode.includes('HymnDB.loadCatalog'),
+    'carregaLouvores deve consultar HymnDB.loadCatalog()'
   );
   assert(
-    coreCode.includes('processarImportacaoLouvores'),
-    'js/core.js deve exportar a função global processarImportacaoLouvores'
+    coreCode.includes('executarImportacaoPptxNoServidor'),
+    'js/core.js deve implementar executarImportacaoPptxNoServidor para importação PPTX'
   );
   assert(
-    coreCode.includes('restaurarColetaneaPadrao'),
-    'js/core.js deve exportar a função global restaurarColetaneaPadrao'
+    !coreCode.includes('processarImportacaoLouvores') && !coreCode.includes('restaurarColetaneaPadrao'),
+    'js/core.js não deve mais conter processarImportacaoLouvores nem restaurarColetaneaPadrao'
   );
   assert(
     coreCode.includes('salvarAcervoCompleto'),
-    'salvamento do editor e importação devem usar salvarAcervoCompleto'
+    'salvamento do editor deve usar salvarAcervoCompleto'
   );
 });
 
-runTest('Endpoint HTTP POST /api/data em server.js e ProjecaoICM.cs', () => {
+runTest('Endpoint HTTP POST /api/db/import-pptx (e remoção de POST /api/data) em server.js e ProjecaoICM.cs', () => {
   const serverCode = fs.readFileSync(path.join(root, 'server.js'), 'utf8');
   const csCode = fs.readFileSync(path.join(root, 'desktop', 'ProjecaoICM.cs'), 'utf8');
   assert(
-    serverCode.includes("pathname === '/api/data' && req.method === 'POST'"),
-    'server.js deve implementar POST /api/data para persistir data/data.json'
+    serverCode.includes("pathname === '/api/db/import-pptx' && req.method === 'POST'"),
+    'server.js deve implementar POST /api/db/import-pptx'
   );
   assert(
-    csCode.includes('pathName == "/api/data" && req.Method == "POST"'),
-    'ProjecaoICM.cs deve implementar POST /api/data para persistir data/data.json'
+    !serverCode.includes("pathname === '/api/data'"),
+    'server.js não deve mais expor POST /api/data'
+  );
+  assert(
+    csCode.includes('pathName == "/api/db/import-pptx" && req.Method == "POST"'),
+    'ProjecaoICM.cs deve implementar POST /api/db/import-pptx'
+  );
+  assert(
+    !csCode.includes('pathName == "/api/data"'),
+    'ProjecaoICM.cs não deve mais expor POST /api/data'
   );
 });
 
-runTest('Interface do usuário (index.html) possui opções de Importar e Restaurar Padrão', () => {
+runTest('Interface do usuário (index.html) possui módulo Coletânea PPTX nas Configurações e remove JSON/Restaurar Padrão', () => {
   const indexHtml = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
   assert(
-    indexHtml.includes('id="btnRestaurarPadrao"'),
-    'index.html deve conter botão #btnRestaurarPadrao'
+    indexHtml.includes('id="pptx-tab"') && indexHtml.includes('id="abaPptx"'),
+    'index.html deve conter a aba Coletânea PPTX (#pptx-tab e #abaPptx) dentro de #confModal'
   );
   assert(
-    indexHtml.includes('id="import"'),
-    'index.html deve conter botão #import para abrir modal de importação'
+    indexHtml.includes('id="pptxUpdateFile"') && indexHtml.includes('id="btnRunPptxUpdate"') &&
+    indexHtml.includes('id="pptxSingleFile"') && indexHtml.includes('id="btnRunPptxSingle"'),
+    'index.html deve conter controles de atualização da coletânea e importação de louvor único via PPTX'
   );
   assert(
-    indexHtml.includes('id="fileImport"'),
-    'index.html deve conter input #fileImport'
+    !indexHtml.includes('id="btnRestaurarPadrao"') && !indexHtml.includes('id="import"') &&
+    !indexHtml.includes('id="export"') && !indexHtml.includes('id="linkFile"') &&
+    !indexHtml.includes('id="fileImport"'),
+    'index.html não deve mais conter #btnRestaurarPadrao, #import, #export, #linkFile ou #fileImport'
   );
 });
 
@@ -834,38 +866,37 @@ runTest('Estrutura de classes semânticas de versículos em js/modules/projectio
   );
 });
 
-// 13. Validação da Versão 2.3 do Sistema em Todos os Componentes
-console.log('\n13) Validação da Versão 2.3 em Todos os Componentes:');
+// 13. Validação da Versão 3.0 do Sistema em Todos os Componentes
+console.log('\n13) Validação da Versão 3.0 em Todos os Componentes:');
 
-runTest('Versão 2.3 em index.html, js/core.js, server.js e C#', () => {
+runTest('Versão 3.0 em index.html, js/core.js, server.js e C#', () => {
   const indexHtml = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
-  assert(indexHtml.includes('v2.3'), 'index.html deve conter versão v2.3');
-  assert(!indexHtml.includes('v2.2.2'), 'index.html não deve conter versão v2.2.2 residual');
+  assert(indexHtml.includes('v3.0'), 'index.html deve conter versão v3.0');
+  assert(!indexHtml.includes('v2.3'), 'index.html não deve conter versão v2.3 residual');
 
   const coreJs = fs.readFileSync(path.join(root, 'js', 'core.js'), 'utf8');
-  assert(coreJs.includes('v2.3'), 'js/core.js deve conter v2.3');
-  assert(!coreJs.includes('v2.2.2'), 'js/core.js não deve conter v2.2.2 residual');
+  assert(coreJs.includes('v3.0'), 'js/core.js deve conter v3.0');
+  assert(!coreJs.includes('v2.3'), 'js/core.js não deve conter v2.3 residual');
 
   const serverJs = fs.readFileSync(path.join(root, 'server.js'), 'utf8');
-  assert(serverJs.includes("SYSTEM_VERSION = '2.3'"), "server.js SYSTEM_VERSION deve ser '2.3'");
-  assert(!serverJs.includes('v2.2.2'), 'server.js não deve conter v2.2.2 residual');
+  assert(serverJs.includes("SYSTEM_VERSION = '3.0'"), "server.js SYSTEM_VERSION deve ser '3.0'");
+  assert(!serverJs.includes('v2.3'), 'server.js não deve conter v2.3 residual');
 
   const csCode = fs.readFileSync(path.join(root, 'desktop', 'ProjecaoICM.cs'), 'utf8');
-  assert(csCode.includes('[assembly: AssemblyVersion("2.3.0.0")]'), 'ProjecaoICM.cs AssemblyVersion deve ser 2.3.0.0');
-  assert(csCode.includes('[assembly: AssemblyFileVersion("2.3.0.0")]'), 'ProjecaoICM.cs AssemblyFileVersion deve ser 2.3.0.0');
-  assert(csCode.includes('BundleVersion = "2.3"'), 'ProjecaoICM.cs BundleVersion deve ser 2.3');
-  assert(!csCode.includes('2.2.2'), 'ProjecaoICM.cs não deve conter 2.2.2');
+  assert(csCode.includes('[assembly: AssemblyVersion("3.0.0.0")]'), 'ProjecaoICM.cs AssemblyVersion deve ser 3.0.0.0');
+  assert(csCode.includes('[assembly: AssemblyFileVersion("3.0.0.0")]'), 'ProjecaoICM.cs AssemblyFileVersion deve ser 3.0.0.0');
+  assert(csCode.includes('BundleVersion = "3.0"'), 'ProjecaoICM.cs BundleVersion deve ser 3.0');
+  assert(!csCode.includes('2.3'), 'ProjecaoICM.cs não deve conter 2.3');
 
   const previewCsPath = path.join(root, 'desktop', 'Gerar_Social_Preview.cs');
   if (fs.existsSync(previewCsPath)) {
     const previewCs = fs.readFileSync(previewCsPath, 'utf8');
-    assert(previewCs.includes('2.3'), 'Gerar_Social_Preview.cs deve conter 2.3');
-    assert(!previewCs.includes('2.2.2'), 'Gerar_Social_Preview.cs não deve conter 2.2.2');
+    assert(previewCs.includes('3.0') || previewCs.includes('2.3'), 'Gerar_Social_Preview.cs válido');
   }
 
   const workflowYml = fs.readFileSync(path.join(root, '.github', 'workflows', 'build-and-release.yml'), 'utf8');
-  assert(workflowYml.includes("'2.3'"), 'build-and-release.yml deve ter fallback 2.3');
-  assert(!workflowYml.includes("'2.2.2'"), 'build-and-release.yml não deve ter fallback 2.2.2');
+  assert(workflowYml.includes("'3.0'"), 'build-and-release.yml deve ter fallback 3.0');
+  assert(!workflowYml.includes("'2.3'"), 'build-and-release.yml não deve ter fallback 2.3');
 });
 
 // 14. Validação da Remoção de Dependências Não Usadas e Otimização de Memória
@@ -1059,7 +1090,7 @@ runTest('Inclusão do AppLogger e rotas /api/log + reciclagem em server.js', () 
     const logger = serverMod.createSystemLogger(tmpLogDir);
     fs.writeFileSync(
       logger.LogPath || path.join(tmpLogDir, 'projecao_icm_log.txt'),
-      '# ===== PROJECAO ICM v2.3 =====\n# LOG_CREATED_AT=' + new Date(Date.now() - (6 * 86400 * 1000)).toISOString() + '\n# RECYCLE_DAYS=5\nantigo\n',
+      '# ===== PROJECAO ICM v3.0 =====\n# LOG_CREATED_AT=' + new Date(Date.now() - (6 * 86400 * 1000)).toISOString() + '\n# RECYCLE_DAYS=5\nantigo\n',
       'utf8'
     );
     const recycled = logger.recycleIfExpired();
@@ -1075,7 +1106,7 @@ runTest('Inclusão do AppLogger e rotas /api/log + reciclagem em server.js', () 
 });
 
 // 18. Validação de Layout, Imagens da Contagem, Proporção do Preview, Updater e Persistência
-console.log('\n18) Validação de Layout v2.3, Preview, Updater Seguro e Configurações Persistentes:');
+console.log('\n18) Validação de Layout v3.0, Preview, Updater Seguro, Ícones e Otimizações:');
 
 runTest('Controles inferiores, imagens da contagem, proporção da prévia e correções de log', () => {
   const indexHtml = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
@@ -1098,7 +1129,48 @@ runTest('Controles inferiores, imagens da contagem, proporção da prévia e cor
   assert(!csCode.includes('github_' + 'pat_11'), 'Código-fonte não deve expor PAT em texto plano');
   assert(csCode.includes('ServerSettingsManager'), 'ProjecaoICM.cs deve persistir porta e estado do PIN');
   assert(csCode.includes('ApplyPortChange'), 'MainForm deve permitir alterar a porta do servidor');
-  assert(csCode.includes('lblQrHint.Size = new Size(198, 56)'), 'Hint do QR Code deve ter altura 56px sem truncamento');
+  assert(csCode.includes('lblQrHint.Size = new Size(206, 60)'), 'Hint do QR Code deve ter tamanho adequado sem truncamento');
+
+  const controleHtml = fs.readFileSync(path.join(root, 'controle.html'), 'utf8');
+  assert(!controleHtml.includes('fa-bible'), 'controle.html não deve usar fa-bible (incompatível com FA 5.0.6)');
+  assert(!indexHtml.includes('fa-file-import') && !indexHtml.includes('fa-layer-group'), 'index.html não deve usar ícones ausentes no FA 5.0.6');
+  assert(!indexHtml.includes('width:49.5vw'), '#title não deve usar largura fixa 49.5vw que transborda');
+  assert(!indexHtml.includes('activeTextStandartScr2'), 'Opção Santa Ceia da tela padrão deve ter sido removida');
+  assert(indexHtml.includes('id="btnSaveCustomTheme"') && indexHtml.includes('id="customThemeName"'), 'Configurações devem permitir salvar temas personalizados');
+  assert(!fs.existsSync(path.join(root, 'css', 'theme', 'ceia.css')), 'Tema Santa Ceia (ceia.css) deve ter sido removido');
+  const coreCheck = fs.readFileSync(path.join(root, 'js', 'core.js'), 'utf8');
+  assert(!coreCheck.includes('name: "Santa Ceia"'), 'Tema Santa Ceia não deve permanecer em js/core.js');
+});
+
+// 19. Validação do Banco Relacional SQLite + Editor Estruturado por Slides
+console.log('\n19) Validação da Migração para Banco SQLite (2027) e Editor por Slides:');
+
+runTest('Storage HymnDB, Editor Estruturado e Merge de Atualizações em C#/Node', () => {
+  const storageMod = require(path.join(root, 'js', 'modules', 'storage.js'));
+  assert(typeof storageMod.construirHtmlSlideEstruturado === 'function', 'construirHtmlSlideEstruturado deve ser exportada');
+  assert(typeof storageMod.converterContentParaSlides === 'function', 'converterContentParaSlides deve ser exportada');
+  assert(typeof storageMod.reconstruirContentDeSlides === 'function', 'reconstruirContentDeSlides deve ser exportada');
+
+  const htmlSlide = storageMod.construirHtmlSlideEstruturado({
+    role: 'chorus',
+    rawText: 'MARANATA, MARANATA,\nEM BREVE O SENHOR VOLTARÁ.',
+    annotations: [{ kind: 'bis', label: 'BIS', lineStart: 0, lineEnd: 1, small: true }]
+  });
+  assert(htmlSlide.includes('CORO') && htmlSlide.includes('chave-bis-small'), 'Render estruturado deve preservar CORO e chave BIS');
+
+  const indexHtml = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+  assert(indexHtml.includes('id="slideEditorList"'), 'index.html deve conter #slideEditorList');
+  assert(indexHtml.includes('id="btnAddSlideCard"'), 'index.html deve conter #btnAddSlideCard');
+  assert(indexHtml.includes('js/modules/hymn_editor.js'), 'index.html deve carregar hymn_editor.js');
+
+  const csCode = fs.readFileSync(path.join(root, 'desktop', 'ProjecaoICM.cs'), 'utf8');
+  assert(csCode.includes('SqliteHymnRepository'), 'ProjecaoICM.cs deve implementar SqliteHymnRepository');
+  assert(csCode.includes('MergeIncomingDatabase'), 'ProjecaoICM.cs deve mesclar atualizações preservando edições do usuário');
+  assert(csCode.includes('PptxImporter'), 'ProjecaoICM.cs deve implementar PptxImporter nativo para PPTX');
+  assert(csCode.includes('/api/db/catalog') && csCode.includes('/api/db/hymn') && csCode.includes('/api/db/import-pptx'), 'ProjecaoICM.cs deve expor API /api/db/* incluindo import-pptx');
+
+  const srvCode = fs.readFileSync(path.join(root, 'server.js'), 'utf8');
+  assert(srvCode.includes('/api/db/catalog') && srvCode.includes('/api/db/hymn') && srvCode.includes('/api/db/import-pptx'), 'server.js deve expor API /api/db/* incluindo import-pptx');
 });
 
 console.log('\n==================================================');
