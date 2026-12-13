@@ -545,53 +545,44 @@ function popularSelectPastasPptx() {
     });
 }
 
-function executarImportacaoPptxNoServidor(opts) {
-    return new Promise(function(resolve, reject) {
-        var file = opts && opts.file;
-        if (!file) return reject(new Error('Selecione um arquivo .pptx primeiro.'));
-        if (!/\.pptx$/i.test(file.name)) return reject(new Error('Por favor, selecione um arquivo válido com extensão .pptx.'));
+async function executarImportacaoPptxNoServidor(opts) {
+    var file = opts && opts.file;
+    if (!file) throw new Error('Selecione um arquivo .pptx primeiro.');
+    if (!/\.pptx$/i.test(file.name)) throw new Error('Por favor, selecione um arquivo válido com extensão .pptx.');
 
-        var reader = new FileReader();
-        reader.onload = async function(ev) {
-            try {
-                var res = await fetch('/api/db/import-pptx', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                        mode: opts.mode,
-                        fileName: file.name,
-                        collectionId: parseInt(opts.collectionId, 10) || 0,
-                        customTitle: opts.customTitle || '',
-                        edition: opts.edition || '2027',
-                        preserveCustom: opts.preserveCustom !== false,
-                        base64Data: ev.target && ev.target.result ? String(ev.target.result) : ''
-                    })
-                });
-                var json = await res.json();
-                if (!res.ok || !json.ok) {
-                    return reject(new Error((json && json.error) || ('Erro HTTP ' + res.status)));
-                }
-                // Recarrega catálogo SQLite e limpa cache de slides antigos em IndexedDB
-                if (typeof HymnDB !== 'undefined') {
-                    await HymnDB.clearSlidesCache();
-                    var updatedCols = await HymnDB.loadCatalog();
-                    if (updatedCols && updatedCols.length > 0) {
-                        dados = updatedCols;
-                        atualizaListasFromJSON(dados);
-                        popularSelectPastasPptx();
-                        setTimeout(function() { HymnDB.warmCacheInBackground(); }, 600);
-                    }
-                }
-                resolve(json);
-            } catch (err) {
-                reject(err);
-            }
-        };
-        reader.onerror = function() {
-            reject(new Error('Falha ao ler o arquivo .pptx selecionado.'));
-        };
-        reader.readAsDataURL(file);
+    var startSlide = Math.max(1, parseInt(opts.startSlide, 10) || (opts.mode === 'add_hymn' ? 1 : 2));
+    var params = new URLSearchParams({
+        mode: String(opts.mode || 'update_primary'),
+        fileName: String(file.name || 'louvor.pptx'),
+        collectionId: String(parseInt(opts.collectionId, 10) || 0),
+        customTitle: String(opts.customTitle || ''),
+        edition: String(opts.edition || '2027'),
+        preserveCustom: (opts.preserveCustom !== false) ? 'true' : 'false',
+        startSlide: String(startSlide),
+        keepAnimations: opts.keepAnimations ? 'true' : 'false'
     });
+
+    var res = await fetch('/api/db/import-pptx?' + params.toString(), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/octet-stream' },
+        body: file
+    });
+    var json = await res.json();
+    if (!res.ok || !json.ok) {
+        throw new Error((json && json.error) || ('Erro HTTP ' + res.status));
+    }
+    // Recarrega catálogo SQLite e limpa cache de slides antigos em IndexedDB
+    if (typeof HymnDB !== 'undefined') {
+        await HymnDB.clearSlidesCache();
+        var updatedCols = await HymnDB.loadCatalog();
+        if (updatedCols && updatedCols.length > 0) {
+            dados = updatedCols;
+            atualizaListasFromJSON(dados);
+            popularSelectPastasPptx();
+            setTimeout(function() { HymnDB.warmCacheInBackground(); }, 600);
+        }
+    }
+    return json;
 }
 
 function hideLoading() {
@@ -611,17 +602,17 @@ function showLoading() {
 }
 
 function atualizaListasFromJSON(dadosLouvores) {
-    if (!dadosLouvores || !dadosLouvores.length) return;
+    if (!Array.isArray(dadosLouvores)) dadosLouvores = [];
 
     renderizarArvoreNativa(dadosLouvores, avisos, imagens);
 
     if (!dadosLouvores[pastaAtiva] || !dadosLouvores[pastaAtiva].songs || !dadosLouvores[pastaAtiva].songs[louvorAtivo]) {
-        pastaAtiva = 0;
-        louvorAtivo = 0;
-        ref_selected = "0_0";
+        pastaAtiva = (dadosLouvores.length > 0) ? 0 : -1;
+        louvorAtivo = (pastaAtiva >= 0 && dadosLouvores[0] && dadosLouvores[0].songs && dadosLouvores[0].songs.length > 0) ? 0 : -1;
+        ref_selected = (pastaAtiva >= 0 && louvorAtivo >= 0) ? (pastaAtiva + "_" + louvorAtivo) : "";
     }
 
-    var activeSong = (dadosLouvores[pastaAtiva] && dadosLouvores[pastaAtiva].songs) ? dadosLouvores[pastaAtiva].songs[louvorAtivo] : null;
+    var activeSong = (pastaAtiva >= 0 && louvorAtivo >= 0 && dadosLouvores[pastaAtiva] && dadosLouvores[pastaAtiva].songs) ? dadosLouvores[pastaAtiva].songs[louvorAtivo] : null;
     if (activeSong) {
         if (typeof HymnDB !== 'undefined' && !Array.isArray(activeSong.slides) && !activeSong.content) {
             HymnDB.ensureSongLoaded(activeSong).then(function() {
@@ -636,8 +627,12 @@ function atualizaListasFromJSON(dadosLouvores) {
             $('#content').val(activeSong.content || '');
         }
     } else {
-        $('#title').val('');
-        $('#content').val('');
+        if (typeof window.carregarLouvorNoEditor === 'function') {
+            window.carregarLouvorNoEditor(-1, -1, null);
+        } else {
+            $('#title').val('');
+            $('#content').val('');
+        }
     }
 
     if (typeof window.hidratarMidiasDoMediaDB === 'function') {
@@ -691,7 +686,7 @@ $(document).ready(function() {
         ref_selected = pastaAtiva + "_" + louvorAtivo;
 
         var gravado = false;
-        if (typeof HymnDB !== 'undefined' && HymnDB.useSqlBackend) {
+        if (typeof HymnDB !== 'undefined' && (HymnDB.useSqlBackend || HymnDB.isHttpMode())) {
             try {
                 var savedHymn = await HymnDB.saveHymn(dados[pastaAtiva], songRef);
                 if (savedHymn && savedHymn.id) {
@@ -700,9 +695,13 @@ $(document).ready(function() {
                 }
             } catch (errDb) {
                 console.error("Erro ao salvar louvor no SQLite:", errDb);
+                alert("Erro ao salvar louvor no banco SQLite: " + (errDb && errDb.message ? errDb.message : errDb));
+                return;
             }
-        } else if (typeof salvarAcervoCompleto === 'function') {
-            gravado = await salvarAcervoCompleto(dados);
+        }
+        if (typeof salvarAcervoCompleto === 'function') {
+            var savedCache = await salvarAcervoCompleto(dados);
+            if (!gravado) gravado = savedCache;
         }
         marcarAlteracoesPendentes(false, gravado);
         renderizarArvoreNativa(dados, avisos, imagens);
@@ -729,8 +728,12 @@ $(document).ready(function() {
         }
     });
 
-    // Inserção rápida de tags de formatação litúrgica no textarea
+    // Inserção rápida de tags de formatação litúrgica no slide ativo ou textarea
     function inserirTagNoEditor(tagInicio, tagFim) {
+        if (typeof window.isHymnEditorRawMode === 'function' && !window.isHymnEditorRawMode() &&
+            typeof window.inserirTagNoSlideAtivoDoEditor === 'function') {
+            if (window.inserirTagNoSlideAtivoDoEditor(tagInicio, tagFim)) return;
+        }
         var textarea = document.getElementById('content');
         if (!textarea) return;
         var start = textarea.selectionStart;
@@ -934,6 +937,17 @@ $(document).ready(function() {
         el.removeClass('alert-success alert-danger alert-info').addClass('alert-' + tipo).text(texto).show();
     }
 
+    $('#pptxSingleImportType').off('change').on('change', function() {
+        var isComp = ($(this).val() === 'add_compilation');
+        $('#pptxSingleTitleGroup').toggle(!isComp);
+        var startIn = $('#pptxSingleStartSlide');
+        if (isComp && (parseInt(startIn.val(), 10) || 1) === 1) {
+            startIn.val('2');
+        } else if (!isComp && (parseInt(startIn.val(), 10) || 1) === 2) {
+            startIn.val('1');
+        }
+    });
+
     $('#btnRunPptxUpdate').off('click').on('click', async function() {
         var input = document.getElementById('pptxUpdateFile');
         var file = input && input.files && input.files[0];
@@ -941,16 +955,20 @@ $(document).ready(function() {
             mostrarStatusPptx('danger', 'Selecione o arquivo .pptx da Coletânea Principal.');
             return;
         }
+        var startSlide = Math.max(1, parseInt($('#pptxUpdateStartSlide').val(), 10) || 2);
+        var keepAnimations = $('#pptxUpdateKeepAnimations').is(':checked');
         var btn = $(this).prop('disabled', true);
-        mostrarStatusPptx('info', 'Lendo e processando slides do PPTX no banco SQLite... Aguarde.');
+        mostrarStatusPptx('info', 'Lendo e processando slides do PPTX (a partir do slide ' + startSlide + (keepAnimations ? ', com animações' : '') + ')... Aguarde.');
         try {
             var res = await executarImportacaoPptxNoServidor({
                 mode: 'update_primary',
                 file: file,
                 edition: ($('#pptxEditionLabel').val() || '2027').trim(),
-                preserveCustom: $('#pptxPreserveCustom').is(':checked')
+                preserveCustom: $('#pptxPreserveCustom').is(':checked'),
+                startSlide: startSlide,
+                keepAnimations: keepAnimations
             });
-            mostrarStatusPptx('success', 'Coletânea Principal atualizada com sucesso! Novos: ' + (res.importedCount || 0) + ', Atualizados: ' + (res.updatedCount || 0) + ', Editados preservados: ' + (res.skippedCustom || 0) + '.');
+            mostrarStatusPptx('success', 'Coletânea Principal atualizada! Novos: ' + (res.importedCount || 0) + ', Atualizados: ' + (res.updatedCount || 0) + ', Editados preservados: ' + (res.skippedCustom || 0) + '.');
             input.value = '';
         } catch (err) {
             console.error('Erro ao atualizar coletânea via PPTX:', err);
@@ -964,25 +982,34 @@ $(document).ready(function() {
         var input = document.getElementById('pptxSingleFile');
         var file = input && input.files && input.files[0];
         if (!file) {
-            mostrarStatusPptx('danger', 'Selecione um arquivo .pptx do louvor separado.');
+            mostrarStatusPptx('danger', 'Selecione um arquivo .pptx para importar.');
             return;
         }
+        var importType = $('#pptxSingleImportType').val() || 'add_hymn';
+        var startSlide = Math.max(1, parseInt($('#pptxSingleStartSlide').val(), 10) || (importType === 'add_compilation' ? 2 : 1));
+        var keepAnimations = $('#pptxSingleKeepAnimations').is(':checked');
         var selCol = $('#pptxTargetCollection').val() || '';
         var colId = selCol.startsWith('idx:') ? 0 : (parseInt(selCol, 10) || 0);
         var btn = $(this).prop('disabled', true);
-        mostrarStatusPptx('info', 'Importando slides e gráficos do louvor PPTX...');
+        mostrarStatusPptx('info', 'Importando slides do PPTX (início no slide ' + startSlide + (keepAnimations ? ', mantendo animações e imagens' : '') + ')... Aguarde.');
         try {
             var res = await executarImportacaoPptxNoServidor({
-                mode: 'add_hymn',
+                mode: importType,
                 file: file,
                 collectionId: colId,
-                customTitle: ($('#pptxSingleTitle').val() || '').trim()
+                customTitle: ($('#pptxSingleTitle').val() || '').trim(),
+                startSlide: startSlide,
+                keepAnimations: keepAnimations
             });
-            mostrarStatusPptx('success', 'Louvor "' + (res.hymn ? res.hymn.title : file.name) + '" importado para o banco com ' + (res.hymn && res.hymn.slides ? res.hymn.slides.length : 1) + ' slide(s)!');
+            if (importType === 'add_compilation') {
+                mostrarStatusPptx('success', 'Compilação importada com sucesso! ' + (res.importedCount || 0) + ' louvor(es) adicionados à pasta selecionada.');
+            } else {
+                mostrarStatusPptx('success', 'Louvor "' + (res.hymn ? res.hymn.title : file.name) + '" importado para o banco com ' + (res.hymn && res.hymn.slides ? res.hymn.slides.length : 1) + ' slide(s)!');
+            }
             input.value = '';
             $('#pptxSingleTitle').val('');
         } catch (err) {
-            console.error('Erro ao importar louvor separado via PPTX:', err);
+            console.error('Erro ao importar PPTX:', err);
             mostrarStatusPptx('danger', 'Falha na importação PPTX: ' + (err.message || err));
         } finally {
             btn.prop('disabled', false);

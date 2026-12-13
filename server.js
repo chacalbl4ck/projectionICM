@@ -231,6 +231,25 @@ function sendJson(res, statusCode, payload) {
     res.end(body);
 }
 
+function readRawBody(req, maxBytes) {
+    return new Promise((resolve, reject) => {
+        const limit = maxBytes || 65536;
+        let received = 0;
+        const chunks = [];
+        req.on('data', (chunk) => {
+            received += chunk.length;
+            if (received > limit) {
+                reject(new Error('PayloadTooLarge'));
+                req.destroy();
+                return;
+            }
+            chunks.push(chunk);
+        });
+        req.on('end', () => resolve(Buffer.concat(chunks)));
+        req.on('error', reject);
+    });
+}
+
 function readJsonBody(req, maxBytes) {
     return new Promise((resolve, reject) => {
         const limit = maxBytes || 65536;
@@ -586,6 +605,26 @@ function createAppServer(options) {
             }
         }
 
+        if (pathname === '/api/db/collection/delete' && req.method === 'POST') {
+            if (!isLocalHost) return sendJson(res, 403, { ok: false, error: 'Apenas o operador local pode excluir pastas.' });
+            try {
+                const body = await readJsonBody(req, 4096);
+                return sendJson(res, 200, runDbHelper('delete_collection', body));
+            } catch (err) {
+                return sendJson(res, 500, { ok: false, error: err.message });
+            }
+        }
+
+        if (pathname === '/api/db/collection/rename' && req.method === 'POST') {
+            if (!isLocalHost) return sendJson(res, 403, { ok: false, error: 'Apenas o operador local pode renomear pastas.' });
+            try {
+                const body = await readJsonBody(req, 65536);
+                return sendJson(res, 200, runDbHelper('rename_collection', body));
+            } catch (err) {
+                return sendJson(res, 500, { ok: false, error: err.message });
+            }
+        }
+
         if (pathname === '/api/db/assets' && req.method === 'POST') {
             if (!isLocalHost) return sendJson(res, 403, { ok: false, error: 'Acesso local obrigatório.' });
             try {
@@ -598,11 +637,35 @@ function createAppServer(options) {
 
         if (pathname === '/api/db/import-pptx' && req.method === 'POST') {
             if (!isLocalHost) return sendJson(res, 403, { ok: false, error: 'Apenas o operador local pode importar PPTX.' });
+            const cType = String(req.headers['content-type'] || '').toLowerCase();
+            let tmpPptxFile = null;
             try {
-                const body = await readJsonBody(req, 32 * 1024 * 1024);
-                return sendJson(res, 200, runDbHelper('import_pptx', body));
+                let helperPayload;
+                if (cType.includes('application/octet-stream')) {
+                    const rawBuf = await readRawBody(req, 192 * 1024 * 1024);
+                    tmpPptxFile = path.join(os.tmpdir(), 'icm_pptx_' + crypto.randomUUID() + '.pptx');
+                    fs.writeFileSync(tmpPptxFile, rawBuf);
+                    helperPayload = {
+                        mode: parsedUrl.searchParams.get('mode') || 'update_primary',
+                        collectionId: parseInt(parsedUrl.searchParams.get('collectionId') || '0', 10) || 0,
+                        customTitle: parsedUrl.searchParams.get('customTitle') || '',
+                        edition: parsedUrl.searchParams.get('edition') || '2027',
+                        fileName: parsedUrl.searchParams.get('fileName') || 'louvor.pptx',
+                        preserveCustom: parsedUrl.searchParams.get('preserveCustom') !== 'false',
+                        startSlide: parseInt(parsedUrl.searchParams.get('startSlide') || '0', 10) || 0,
+                        keepAnimations: parsedUrl.searchParams.get('keepAnimations') === 'true',
+                        pptxTempPath: tmpPptxFile
+                    };
+                } else {
+                    helperPayload = await readJsonBody(req, 192 * 1024 * 1024);
+                }
+                return sendJson(res, 200, runDbHelper('import_pptx', helperPayload));
             } catch (err) {
                 return sendJson(res, 500, { ok: false, error: err.message });
+            } finally {
+                if (tmpPptxFile) {
+                    try { fs.unlinkSync(tmpPptxFile); } catch (e) {}
+                }
             }
         }
 

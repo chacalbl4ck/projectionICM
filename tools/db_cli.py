@@ -56,6 +56,9 @@ def open_db(db_path):
         name TEXT NOT NULL, payload_json TEXT NOT NULL, sort_order INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL,
         FOREIGN KEY (collection_id) REFERENCES collections(id) ON DELETE CASCADE
     );
+    CREATE TABLE IF NOT EXISTS media_assets (
+        hash TEXT PRIMARY KEY, mime_type TEXT NOT NULL, ext TEXT NOT NULL, data BLOB NOT NULL
+    );
     """)
     return conn
 
@@ -374,60 +377,208 @@ def save_hymn(conn, body, primary_db_path=None):
             target_conn.close()
 
 
+def save_media_assets_to_owner(primary_db_path, hymn_id, assets_dict):
+    if not assets_dict:
+        return
+    owner = find_owner_db_path(primary_db_path, hymn_id=hymn_id) if hymn_id else primary_db_path
+    if not owner:
+        owner = primary_db_path
+    c = open_db(owner)
+    try:
+        for ah, (o_ext, mime, blob) in assets_dict.items():
+            if not blob:
+                continue
+            c.execute(
+                "INSERT OR REPLACE INTO media_assets (hash, mime_type, ext, data) VALUES (?, ?, ?, ?)",
+                (ah, mime or 'application/octet-stream', o_ext or '.png', sqlite3.Binary(blob))
+            )
+        c.commit()
+    finally:
+        c.close()
+
+
+def _read_index_hyperlinks(z, max_index_slide, min_target_slide):
+    import xml.etree.ElementTree as ET
+    ns = build_hymn_db.NS
+    r_id_attr = '{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id'
+    names = set(z.namelist())
+    by_target = {}
+    for sn in range(1, max_index_slide + 1):
+        sp = f'ppt/slides/slide{sn}.xml'
+        rp = f'ppt/slides/_rels/slide{sn}.xml.rels'
+        if sp not in names or rp not in names:
+            continue
+        rmap = {rel.attrib['Id']: rel.attrib.get('Target', '') for rel in ET.fromstring(z.read(rp))}
+        root = ET.fromstring(z.read(sp))
+        for p in root.findall('.//a:p', ns):
+            target_num = 0
+            for hl in p.findall('.//a:hlinkClick', ns):
+                rid = hl.attrib.get(r_id_attr, '')
+                m = re.search(r'slide(\d+)\.xml', rmap.get(rid, ''))
+                if m:
+                    tn = int(m.group(1))
+                    if tn >= min_target_slide:
+                        target_num = tn
+                        break
+            if target_num < min_target_slide or target_num in by_target:
+                continue
+            full_text = re.sub(r'\s+', ' ', ''.join(t.text or '' for t in p.findall('.//a:t', ns))).strip()
+            if full_text:
+                by_target[target_num] = (target_num, full_text)
+    return sorted(by_target.values(), key=lambda x: x[0])
+
+
 def import_pptx_payload(conn, body, primary_db_path=None):
+    import shutil
+    import zipfile
+    import xml.etree.ElementTree as ET
+
     mode = str(body.get('mode') or 'update_primary')
-    b64 = str(body.get('base64Data') or '')
-    if not b64:
-        raise ValueError('Arquivo PPTX vazio.')
-    if ',' in b64[:128]:
-        b64 = b64.split(',', 1)[1]
-    raw_bytes = base64.b64decode(b64)
     preserve_custom = bool(body.get('preserveCustom', True))
     edition = str(body.get('edition') or '2027').strip() or '2027'
     file_name = str(body.get('fileName') or 'louvor.pptx')
     custom_title = str(body.get('customTitle') or '').strip()
     col_id = int(body.get('collectionId') or 0)
+    raw_start = int(body.get('startSlide') or 0)
+    content_start_slide = raw_start if raw_start >= 1 else (1 if mode == 'add_hymn' else 2)
+    keep_animations = bool(body.get('keepAnimations', False))
 
-    fd, tmp_pptx = tempfile.mkstemp(suffix='.pptx')
-    os.close(fd)
-    try:
+    ext_temp_path = str(body.get('pptxTempPath') or '').strip()
+    created_tmp = False
+    if ext_temp_path and os.path.isfile(ext_temp_path):
+        tmp_pptx = ext_temp_path
+    else:
+        b64 = str(body.get('base64Data') or '')
+        if not b64:
+            raise ValueError('Arquivo PPTX vazio.')
+        if ',' in b64[:128]:
+            b64 = b64.split(',', 1)[1]
+        raw_bytes = base64.b64decode(b64)
+        fd, tmp_pptx = tempfile.mkstemp(suffix='.pptx')
+        os.close(fd)
+        created_tmp = True
         with open(tmp_pptx, 'wb') as f:
             f.write(raw_bytes)
 
+    rich_work_dir = None
+    rich_assets = {}
+    try:
         cur = conn.cursor()
         now = datetime.datetime.now(datetime.timezone.utc).isoformat()
 
-        if mode == 'add_hymn':
-            # Importação de louvor único/separado a partir de um PPTX avulso
-            import zipfile
-            import xml.etree.ElementTree as ET
-            with zipfile.ZipFile(tmp_pptx, 'r') as z:
-                names = set(z.namelist())
-                slide_files = sorted(
-                    [n for n in names if n.startswith('ppt/slides/slide') and n.endswith('.xml')],
-                    key=lambda s: int(s.split('slide')[-1].split('.')[0])
-                )
-                if not slide_files:
-                    raise ValueError('O PPTX não contém slides.')
+        build_cias_mod = None
+        if keep_animations:
+            import build_cias_db as build_cias_mod  # noqa: E402
+            rich_work_dir = tempfile.mkdtemp(prefix='icm_pptx_rich_')
 
+        def _parse_any_slide(z, slide_path, sw, sh, theme_cache, reg_fn):
+            if keep_animations and build_cias_mod is not None:
+                ps_r = build_cias_mod.parse_rich_slide(z, slide_path, sw, sh, theme_cache, reg_fn)
+                raw_txt = ps_r.get('raw_text') or ''
+                rhtml = ps_r.get('rendered_html') or ''
+                m_t = re.search(r'(?m)^0*(\d{1,4})\s*[–—\-]\s*([^\n]{2,80})$', raw_txt)
+                t_found = m_t.group(0).strip() if m_t else None
+                return {
+                    'role': 'rich', 'label': 'CIA Animado', 'raw_text': raw_txt,
+                    'html': rhtml, 'annotations': [], 'title_found': t_found,
+                    'has_visual': ('<img ' in rhtml)
+                }
+            ps_p = build_hymn_db.parse_slide_from_xml(z.read(slide_path))
+            ps_p['has_visual'] = False
+            return ps_p
+
+        def _prepare_rich_zip(z):
+            prs = ET.fromstring(z.read('ppt/presentation.xml'))
+            sld_sz = prs.find('.//p:sldSz', build_hymn_db.NS)
+            sw = float(sld_sz.attrib.get('cx', 12192000)) if sld_sz is not None else 12192000.0
+            sh = float(sld_sz.attrib.get('cy', 6858000)) if sld_sz is not None else 6858000.0
+            media_reg = {}
+            theme_cache = {}
+            mime_map = {'.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.svg': 'image/svg+xml'}
+
+            def reg_media(zip_path):
+                import hashlib
+                if zip_path not in z.namelist():
+                    return None
+                raw_b = z.read(zip_path)
+                ext = os.path.splitext(zip_path)[1].lower() or '.png'
+                if keep_animations and build_cias_mod is not None and os.name == 'nt' and ext in ('.emf', '.wmf', '.wdp'):
+                    # Registra para conversão via imgopt quando necessário
+                    h_sha = hashlib.sha1(raw_b).hexdigest()
+                    if h_sha not in media_reg:
+                        rp = os.path.join(rich_work_dir, h_sha + ext)
+                        with open(rp, 'wb') as rf:
+                            rf.write(raw_b)
+                        media_reg[h_sha] = {'raw_path': rp, 'ext': ext}
+                    return h_sha
+                h_sha = hashlib.sha1(raw_b).hexdigest()
+                if h_sha not in rich_assets:
+                    norm_ext = '.jpg' if ext == '.jpeg' else ext
+                    rich_assets[h_sha] = (norm_ext, mime_map.get(ext, 'application/octet-stream'), raw_b)
+                return h_sha
+
+            return sw, sh, theme_cache, reg_media, media_reg
+
+        def _finalize_pending_media(media_reg):
+            if not media_reg or not rich_work_dir or build_cias_mod is None:
+                return
+            try:
+                import subprocess
+                imgopt_exe = build_cias_mod.compile_imgopt(rich_work_dir)
+                man = os.path.join(rich_work_dir, 'man.txt')
+                opt = os.path.join(rich_work_dir, 'opt')
+                os.makedirs(opt, exist_ok=True)
+                with open(man, 'w', encoding='utf-8') as mf:
+                    for h_sha, info in media_reg.items():
+                        mf.write(f"{h_sha}\t{info['raw_path']}\t{info['ext']}\n")
+                subprocess.run([imgopt_exe, man, opt], capture_output=True, text=True, check=True)
+                mime_map = {'.png': 'image/png', '.jpg': 'image/jpeg', '.gif': 'image/gif'}
+                for h_sha in media_reg:
+                    mp = os.path.join(opt, h_sha + '.meta')
+                    if not os.path.isfile(mp):
+                        continue
+                    mt = open(mp, encoding='utf-8').read().strip()
+                    if mt.startswith('ERR\t'):
+                        continue
+                    o_ext, _ = mt.split('\t', 1)
+                    ap = os.path.join(opt, h_sha + o_ext)
+                    if os.path.isfile(ap):
+                        rich_assets[h_sha] = (o_ext, mime_map.get(o_ext, 'application/octet-stream'), open(ap, 'rb').read())
+            except Exception:
+                pass
+
+        with zipfile.ZipFile(tmp_pptx, 'r') as z:
+            names = set(z.namelist())
+            slide_nums = sorted([
+                int(n.split('slide')[-1].split('.')[0])
+                for n in names if n.startswith('ppt/slides/slide') and n.endswith('.xml')
+            ])
+            if not slide_nums:
+                raise ValueError('O PPTX não contém slides.')
+            sw, sh, theme_cache, reg_media, media_reg = _prepare_rich_zip(z)
+
+            if mode == 'add_hymn':
                 parsed_slides = []
                 detected_title = None
-                for i_s, sf in enumerate(slide_files):
-                    ps = build_hymn_db.parse_slide_from_xml(z.read(sf))
-                    # Ignora slide 1 se for apenas um índice numérico (muitos números curtos)
-                    if i_s == 0 and len(slide_files) > 1:
+                for i_s, sn in enumerate(slide_nums):
+                    if sn < content_start_slide:
+                        continue
+                    sf = f'ppt/slides/slide{sn}.xml'
+                    ps = _parse_any_slide(z, sf, sw, sh, theme_cache, reg_media)
+                    if i_s == 0 and content_start_slide == 1 and len(slide_nums) > 1:
                         tokens = [ln.strip() for ln in (ps.get('raw_text') or '').splitlines() if ln.strip()]
                         num_only = sum(1 for tk in tokens if re.match(r'^\d{1,4}$', tk))
                         if len(tokens) > 20 and num_only >= len(tokens) * 0.7:
                             continue
                     if not detected_title and ps.get('title_found'):
                         detected_title = ps['title_found']
-                    if (ps.get('raw_text') or '').strip():
+                    if (ps.get('raw_text') or '').strip() or ps.get('has_visual'):
                         parsed_slides.append(ps)
 
                 if not parsed_slides:
-                    raise ValueError('Nenhum slide com texto encontrado neste PPTX.')
+                    raise ValueError(f'Nenhum slide válido encontrado a partir do slide {content_start_slide}.')
 
+                _finalize_pending_media(media_reg)
                 title = custom_title or detected_title or os.path.splitext(os.path.basename(file_name))[0]
                 m_num = re.match(r'^0*(\d{1,4})\s*[–—\-]\s*(.+)$', title)
                 num_str = m_num.group(1) if m_num else ''
@@ -446,15 +597,99 @@ def import_pptx_payload(conn, body, primary_db_path=None):
                     'collectionId': col_id,
                     'number': num_str,
                     'title': title,
-                    'source': 'pptx-import',
+                    'source': 'pptx-import-rich' if keep_animations else 'pptx-import',
                     'slides': slides_payload
                 }, primary_db_path=primary_db_path)
+                if rich_assets and primary_db_path and saved and saved.get('hymn'):
+                    save_media_assets_to_owner(primary_db_path, saved['hymn']['id'], rich_assets)
                 return {'ok': True, 'mode': 'add_hymn', 'importedCount': 1, 'updatedCount': 0, 'skippedCustom': 0, 'hymn': saved['hymn']}
 
-        # Modo 'update_primary': Atualiza a Coletânea Principal inteira a partir do PPTX
-        hymns_parsed = build_hymn_db.parse_pptx_collection(tmp_pptx)
-        if not hymns_parsed:
-            raise ValueError('O PPTX não contém um índice de numeração no Slide 1 nem louvores reconhecidos.')
+            # Modo compilação (update_primary ou add_compilation)
+            max_idx_slide = max(1, content_start_slide - 1)
+            starts = _read_index_hyperlinks(z, max_idx_slide, content_start_slide)
+            hymns_parsed = []
+            last_sn = slide_nums[-1]
+
+            if starts:
+                for idx, (s_from, idx_lbl) in enumerate(starts):
+                    s_to = (starts[idx + 1][0] - 1) if (idx + 1 < len(starts)) else last_sn
+                    h_slides = []
+                    found_title = None
+                    for sn in range(s_from, s_to + 1):
+                        sp = f'ppt/slides/slide{sn}.xml'
+                        if sp not in names:
+                            continue
+                        ps = _parse_any_slide(z, sp, sw, sh, theme_cache, reg_media)
+                        if not found_title and ps.get('title_found'):
+                            found_title = ps['title_found']
+                        if (ps.get('raw_text') or '').strip() or ps.get('has_visual'):
+                            h_slides.append(ps)
+                    if not h_slides:
+                        continue
+                    m_trail = re.match(r'^(.+?)\.{2,}\s*0*(\d{1,4})\s*$', idx_lbl.strip())
+                    has_explicit_num = bool(re.match(r'^\d{1,4}$', idx_lbl.strip()) or m_trail)
+                    num_clean = (m_trail.group(2) if m_trail else idx_lbl.strip()) if has_explicit_num else ''
+                    if found_title:
+                        m_t = re.match(r'^0*(\d{1,4})\s*[–—\-]\s*(.+)$', found_title)
+                        title_clean = f"{num_clean} - {m_t.group(2).strip()}" if (m_t and has_explicit_num) else found_title
+                    elif m_trail:
+                        title_clean = f"{num_clean} - {m_trail.group(1).strip()}"
+                    elif not re.match(r'^\d{1,4}$', idx_lbl.strip()):
+                        title_clean = idx_lbl.strip()
+                    else:
+                        fl = (h_slides[0].get('raw_text') or '').split('\n')[0].strip()
+                        title_clean = f"{num_clean} - {fl or ('Louvor ' + num_clean)}"
+                    uid_key = num_clean or str(idx + 1)
+                    uid_pref = f"user-pptx:{uuid.uuid4().hex[:8]}:{uid_key}" if mode == 'add_compilation' else f"coletanea-2027:{uid_key}"
+                    hymns_parsed.append({'uid': uid_pref, 'number': num_clean, 'title': title_clean, 'slides': h_slides})
+            else:
+                cur_h = None
+                for sn in slide_nums:
+                    if sn < content_start_slide:
+                        continue
+                    sp = f'ppt/slides/slide{sn}.xml'
+                    ps = _parse_any_slide(z, sp, sw, sh, theme_cache, reg_media)
+                    if ps.get('title_found') or cur_h is None:
+                        if cur_h and cur_h['slides']:
+                            hymns_parsed.append(cur_h)
+                        raw_t = ps.get('title_found') or f"Louvor {len(hymns_parsed) + 1}"
+                        m_t = re.match(r'^0*(\d{1,4})\s*[–—\-]\s*(.+)$', raw_t)
+                        n_str = m_t.group(1) if m_t else str(len(hymns_parsed) + 1)
+                        t_clean = f"{n_str} - {m_t.group(2).strip()}" if m_t else raw_t
+                        uid_pref = f"user-pptx:{uuid.uuid4().hex[:8]}:{n_str}" if mode == 'add_compilation' else f"coletanea-2027:{n_str}"
+                        cur_h = {'uid': uid_pref, 'number': n_str, 'title': t_clean, 'slides': []}
+                    if (ps.get('raw_text') or '').strip() or ps.get('has_visual'):
+                        cur_h['slides'].append(ps)
+                if cur_h and cur_h['slides']:
+                    hymns_parsed.append(cur_h)
+
+            if not hymns_parsed:
+                raise ValueError(f'Nenhum louvor reconhecido a partir do slide {content_start_slide}.')
+
+            _finalize_pending_media(media_reg)
+
+            if mode == 'add_compilation':
+                imp_cnt = 0
+                for h_item in hymns_parsed:
+                    slides_payload = [{
+                        'role': s.get('role') or 'verse',
+                        'label': s.get('label') or '',
+                        'rawText': s.get('raw_text') or '',
+                        'renderedHtml': s.get('html') or '',
+                        'annotations': s.get('annotations') or []
+                    } for s in h_item['slides']]
+                    saved = save_hymn(conn, {
+                        'collectionId': col_id,
+                        'uid': h_item['uid'],
+                        'number': h_item['number'],
+                        'title': h_item['title'],
+                        'source': 'pptx-compilation-rich' if keep_animations else 'pptx-compilation',
+                        'slides': slides_payload
+                    }, primary_db_path=primary_db_path)
+                    if rich_assets and saved and saved.get('hymn'):
+                        save_media_assets_to_owner(primary_db_path, saved['hymn']['id'], rich_assets)
+                    imp_cnt += 1
+                return {'ok': True, 'mode': 'add_compilation', 'collectionId': col_id, 'importedCount': imp_cnt, 'updatedCount': 0, 'skippedCustom': 0}
 
         row_pri = cur.execute("SELECT id, slug FROM collections WHERE is_primary = 1 ORDER BY sort_order ASC LIMIT 1").fetchone()
         if row_pri:
@@ -509,16 +744,21 @@ def import_pptx_payload(conn, body, primary_db_path=None):
         cur.execute("INSERT OR REPLACE INTO app_meta (key, value) VALUES ('edition', ?)", (edition,))
         cur.execute("INSERT OR REPLACE INTO app_meta (key, value) VALUES ('updated_at', ?)", (now,))
         conn.commit()
+        if rich_assets:
+            save_media_assets_to_owner(primary_db_path, 0, rich_assets)
         return {
             'ok': True, 'mode': 'update_primary',
             'importedCount': inserted_cnt, 'updatedCount': updated_cnt, 'skippedCustom': skipped_custom,
             'totalProcessed': len(hymns_parsed)
         }
     finally:
-        try:
-            os.remove(tmp_pptx)
-        except Exception:
-            pass
+        if created_tmp:
+            try:
+                os.remove(tmp_pptx)
+            except Exception:
+                pass
+        if rich_work_dir:
+            shutil.rmtree(rich_work_dir, ignore_errors=True)
 
 
 def main():
@@ -539,7 +779,8 @@ def main():
         elif cmd == 'dump':
             res = get_catalog(conn, True, db_path)
         elif cmd == 'asset':
-            res = get_media_asset(resolve_cias_db_paths(db_path), payload.get('hash', ''))
+            all_asset_dbs = resolve_cias_db_paths(db_path) + [p for _, p in resolve_user_db_paths(db_path)] + [db_path]
+            res = get_media_asset(all_asset_dbs, payload.get('hash', ''))
         elif cmd == 'get_hymn':
             hid = int(payload.get('id', 0) or 0)
             uid = str(payload.get('uid', '') or '')
@@ -569,40 +810,138 @@ def main():
                 res = save_hymn(conn, payload, primary_db_path=db_path)
         elif cmd == 'delete_hymn':
             hid = int(payload.get('id') or 0)
-            owner = find_owner_db_path(db_path, hid, '')
-            if owner and os.path.abspath(owner) != os.path.abspath(db_path):
-                oc = sqlite3.connect(owner, timeout=5.0)
+            huid = str(payload.get('uid') or '').strip()
+            all_dbs = [db_path] + [p for _, p in resolve_user_db_paths(db_path)] + resolve_cias_db_paths(db_path)
+            seen = set()
+            deleted_cnt = 0
+            for cand in all_dbs:
+                ap = os.path.abspath(cand)
+                if not cand or ap in seen or not os.path.isfile(cand):
+                    continue
+                seen.add(ap)
+                oc = sqlite3.connect(cand, timeout=5.0)
                 try:
-                    oc.execute("DELETE FROM hymns WHERE id=?", (hid,))
+                    oc.execute("PRAGMA foreign_keys = ON")
+                    if hid > 0:
+                        oc.execute("DELETE FROM hymn_slides WHERE hymn_id=?", (hid,))
+                        cur_d = oc.execute("DELETE FROM hymns WHERE id=?", (hid,))
+                        deleted_cnt += max(0, cur_d.rowcount or 0)
+                    elif huid:
+                        oc.execute("DELETE FROM hymn_slides WHERE hymn_id IN (SELECT id FROM hymns WHERE uid=?)", (huid,))
+                        cur_d = oc.execute("DELETE FROM hymns WHERE uid=?", (huid,))
+                        deleted_cnt += max(0, cur_d.rowcount or 0)
                     oc.commit()
                 finally:
                     oc.close()
-            else:
-                conn.execute("DELETE FROM hymns WHERE id=?", (hid,))
-                conn.commit()
-            res = {'ok': True}
+            res = {'ok': True, 'deleted': deleted_cnt > 0}
         elif cmd == 'create_collection':
             name = str(payload.get('name') or '').strip()
+            if not name:
+                raise ValueError('Nome de pasta inválido.')
             now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+            all_dbs = [db_path] + [p for _, p in resolve_user_db_paths(db_path)] + resolve_cias_db_paths(db_path)
+            max_id = 2000
+            max_ord = 9
+            seen = set()
+            for cand in all_dbs:
+                ap = os.path.abspath(cand)
+                if not cand or ap in seen or not os.path.isfile(cand):
+                    continue
+                seen.add(ap)
+                rc_conn = sqlite3.connect(f'file:{cand}?mode=ro', uri=True, timeout=3.0)
+                try:
+                    row_m = rc_conn.execute("SELECT COALESCE(MAX(id), 0), COALESCE(MAX(sort_order), 0) FROM collections").fetchone()
+                    if row_m:
+                        max_id = max(max_id, int(row_m[0] or 0))
+                        max_ord = max(max_ord, int(row_m[1] or 0))
+                except Exception:
+                    pass
+                finally:
+                    rc_conn.close()
             uconn, _, _ = open_writable_user_shard(db_path)
             try:
-                max_id, ordv = uconn.execute("SELECT COALESCE(MAX(id), 2000), COALESCE(MAX(sort_order)+1, 10) FROM collections").fetchone()
-                new_cid = max(2000, int(max_id)) + 1
+                new_cid = max_id + 1
+                ordv = max_ord + 1
                 slug = (re.sub(r'[^a-z0-9]+', '-', normalize_search(name)).strip('-') or 'pasta') + f'-{new_cid}'
-                uconn.execute("INSERT INTO collections (id, slug, name, edition, is_primary, sort_order, updated_at) VALUES (?,?,?,?,0,?,?)", (new_cid, slug, name, 'user', ordv, now))
+                uconn.execute("INSERT INTO collections (id, slug, name, edition, is_primary, sort_order, updated_at) VALUES (?,?,?,?,0,?,?)", (new_cid, slug, name, str(payload.get('edition') or 'user'), ordv, now))
                 uconn.commit()
-                res = {'ok': True, 'collection': {'id': new_cid, 'slug': slug, 'name': name, 'edition': 'user', 'isPrimary': False, 'sortOrder': ordv}}
+                res = {'ok': True, 'collection': {'id': new_cid, 'slug': slug, 'name': name, 'edition': str(payload.get('edition') or 'user'), 'isPrimary': False, 'sortOrder': ordv}}
             finally:
                 uconn.close()
+        elif cmd == 'delete_collection':
+            cid = int(payload.get('id') or payload.get('collectionId') or 0)
+            if cid <= 0:
+                res = {'ok': False, 'error': 'ID de pasta inválido.'}
+            else:
+                all_dbs = [db_path] + [p for _, p in resolve_user_db_paths(db_path)] + resolve_cias_db_paths(db_path)
+                seen = set()
+                deleted_cnt = 0
+                for cand in all_dbs:
+                    ap = os.path.abspath(cand)
+                    if not cand or ap in seen or not os.path.isfile(cand):
+                        continue
+                    seen.add(ap)
+                    oc = sqlite3.connect(cand, timeout=5.0)
+                    try:
+                        oc.execute("PRAGMA foreign_keys = ON")
+                        oc.execute("DELETE FROM hymn_slides WHERE hymn_id IN (SELECT id FROM hymns WHERE collection_id=?)", (cid,))
+                        c1 = oc.execute("DELETE FROM hymns WHERE collection_id=?", (cid,))
+                        c2 = oc.execute("DELETE FROM collection_assets WHERE collection_id=?", (cid,))
+                        c3 = oc.execute("DELETE FROM collections WHERE id=?", (cid,))
+                        deleted_cnt += max(0, c1.rowcount or 0) + max(0, c2.rowcount or 0) + max(0, c3.rowcount or 0)
+                        oc.commit()
+                    finally:
+                        oc.close()
+                res = {'ok': True, 'deleted': deleted_cnt > 0, 'id': cid}
+        elif cmd == 'rename_collection':
+            cid = int(payload.get('id') or payload.get('collectionId') or 0)
+            name = str(payload.get('name') or '').strip()
+            if cid <= 0 or not name:
+                res = {'ok': False, 'error': 'Dados inválidos para renomear pasta.'}
+            else:
+                now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+                all_dbs = [db_path] + [p for _, p in resolve_user_db_paths(db_path)] + resolve_cias_db_paths(db_path)
+                seen = set()
+                upd_cnt = 0
+                for cand in all_dbs:
+                    ap = os.path.abspath(cand)
+                    if not cand or ap in seen or not os.path.isfile(cand):
+                        continue
+                    seen.add(ap)
+                    oc = sqlite3.connect(cand, timeout=5.0)
+                    try:
+                        cur_u = oc.execute("UPDATE collections SET name=?, updated_at=? WHERE id=?", (name, now, cid))
+                        upd_cnt += max(0, cur_u.rowcount or 0)
+                        oc.commit()
+                    finally:
+                        oc.close()
+                res = {'ok': True, 'collection': {'id': cid, 'name': name, 'updated': upd_cnt > 0}}
         elif cmd == 'save_assets':
             cid = int(payload.get('collectionId') or 0)
             now = datetime.datetime.now(datetime.timezone.utc).isoformat()
-            conn.execute("DELETE FROM collection_assets WHERE collection_id=?", (cid,))
-            for i, m in enumerate(payload.get('media') or []):
-                conn.execute("INSERT INTO collection_assets (collection_id, asset_type, name, payload_json, sort_order, updated_at) VALUES (?,'media',?,?,?,?)", (cid, str(m.get('name') or 'Mídia'), json.dumps(m, ensure_ascii=False), i, now))
-            for i, w in enumerate(payload.get('warnings') or []):
-                conn.execute("INSERT INTO collection_assets (collection_id, asset_type, name, payload_json, sort_order, updated_at) VALUES (?,'warning',?,?,?,?)", (cid, str(w.get('name') or 'Aviso'), json.dumps(w, ensure_ascii=False), i, now))
-            conn.commit()
+            target_db = db_path
+            for cand in [db_path] + [p for _, p in resolve_user_db_paths(db_path)] + resolve_cias_db_paths(db_path):
+                if not cand or not os.path.isfile(cand):
+                    continue
+                rc_conn = sqlite3.connect(f'file:{cand}?mode=ro', uri=True, timeout=3.0)
+                try:
+                    if rc_conn.execute("SELECT 1 FROM collections WHERE id=? LIMIT 1", (cid,)).fetchone():
+                        target_db = cand
+                        break
+                except Exception:
+                    pass
+                finally:
+                    rc_conn.close()
+            ac = sqlite3.connect(target_db, timeout=5.0)
+            try:
+                ac.execute("DELETE FROM collection_assets WHERE collection_id=?", (cid,))
+                for i, m in enumerate(payload.get('media') or []):
+                    ac.execute("INSERT INTO collection_assets (collection_id, asset_type, name, payload_json, sort_order, updated_at) VALUES (?,'media',?,?,?,?)", (cid, str(m.get('name') or 'Mídia'), json.dumps(m, ensure_ascii=False), i, now))
+                for i, w in enumerate(payload.get('warnings') or []):
+                    ac.execute("INSERT INTO collection_assets (collection_id, asset_type, name, payload_json, sort_order, updated_at) VALUES (?,'warning',?,?,?,?)", (cid, str(w.get('name') or 'Aviso'), json.dumps(w, ensure_ascii=False), i, now))
+                ac.commit()
+            finally:
+                ac.close()
             res = {'ok': True}
         elif cmd == 'import_pptx':
             res = import_pptx_payload(conn, payload, primary_db_path=db_path)

@@ -6,6 +6,8 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
 using System.IO;
 using System.IO.Compression;
 using System.Net;
@@ -540,7 +542,13 @@ namespace ProjecaoICMDesktop
         public static extern int sqlite3_bind_text(IntPtr stmt, int idx, IntPtr valUtf8, int nBytes, IntPtr destructor);
 
         [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Winapi)]
+        public static extern int sqlite3_bind_blob(IntPtr stmt, int idx, IntPtr valBytes, int nBytes, IntPtr destructor);
+
+        [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Winapi)]
         public static extern long sqlite3_last_insert_rowid(IntPtr db);
+
+        [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Winapi)]
+        public static extern int sqlite3_changes(IntPtr db);
 
         [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Winapi)]
         public static extern long sqlite3_column_int64(IntPtr stmt, int col);
@@ -611,6 +619,13 @@ namespace ProjecaoICMDesktop
             Marshal.Copy(p, buf, 0, len);
             return Encoding.UTF8.GetString(buf);
         }
+    }
+
+    public class PptxMediaAsset
+    {
+        public string MimeType;
+        public string Ext;
+        public byte[] Data;
     }
 
     public class SqliteHymnRepository
@@ -790,6 +805,8 @@ namespace ProjecaoICMDesktop
                 "id INTEGER PRIMARY KEY AUTOINCREMENT, collection_id INTEGER NOT NULL, asset_type TEXT NOT NULL, " +
                 "name TEXT NOT NULL, payload_json TEXT NOT NULL, sort_order INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL, " +
                 "FOREIGN KEY (collection_id) REFERENCES collections(id) ON DELETE CASCADE);" +
+                "CREATE TABLE IF NOT EXISTS media_assets (" +
+                "hash TEXT PRIMARY KEY, mime_type TEXT NOT NULL, ext TEXT NOT NULL, data BLOB NOT NULL);" +
                 "CREATE INDEX IF NOT EXISTS idx_hymns_collection_order ON hymns(collection_id, sort_order);" +
                 "CREATE INDEX IF NOT EXISTS idx_hymns_norm_title ON hymns(norm_title);" +
                 "CREATE INDEX IF NOT EXISTS idx_hymns_number ON hymns(number);" +
@@ -1422,6 +1439,54 @@ namespace ProjecaoICMDesktop
             }
         }
 
+        public void SaveMediaAssetsForHymn(long hymnId, Dictionary<string, PptxMediaAsset> assets)
+        {
+            if (assets == null || assets.Count == 0) return;
+            lock (_dbSync)
+            {
+                string owner = hymnId > 0 ? FindOwnerDbPath(hymnId, null) : _dbPath;
+                if (string.IsNullOrEmpty(owner)) owner = _dbPath;
+                IntPtr db = OpenOrCreateDbAt(owner);
+                EnsureSchemaOnDb(db);
+                List<IntPtr> allocs = new List<IntPtr>();
+                try
+                {
+                    ExecSql(db, "BEGIN IMMEDIATE;");
+                    foreach (KeyValuePair<string, PptxMediaAsset> kv in assets)
+                    {
+                        if (kv.Value == null || kv.Value.Data == null || kv.Value.Data.Length == 0) continue;
+                        IntPtr st = Prepare(db, "INSERT OR REPLACE INTO media_assets (hash, mime_type, ext, data) VALUES (?, ?, ?, ?)");
+                        IntPtr blobPtr = IntPtr.Zero;
+                        try
+                        {
+                            BindUtf8(st, 1, kv.Key, allocs);
+                            BindUtf8(st, 2, kv.Value.MimeType ?? "application/octet-stream", allocs);
+                            BindUtf8(st, 3, kv.Value.Ext ?? ".png", allocs);
+                            blobPtr = Marshal.AllocHGlobal(kv.Value.Data.Length);
+                            Marshal.Copy(kv.Value.Data, 0, blobPtr, kv.Value.Data.Length);
+                            SqliteNative.sqlite3_bind_blob(st, 4, blobPtr, kv.Value.Data.Length, IntPtr.Zero);
+                            SqliteNative.sqlite3_step(st);
+                        }
+                        finally
+                        {
+                            SqliteNative.sqlite3_finalize(st);
+                            if (blobPtr != IntPtr.Zero) Marshal.FreeHGlobal(blobPtr);
+                        }
+                    }
+                    ExecSql(db, "COMMIT;");
+                }
+                catch
+                {
+                    try { ExecSql(db, "ROLLBACK;"); } catch { }
+                }
+                finally
+                {
+                    foreach (IntPtr p in allocs) Marshal.FreeHGlobal(p);
+                    SqliteNative.sqlite3_close_v2(db);
+                }
+            }
+        }
+
         public bool TryGetMediaAsset(string hash, out string mimeType, out byte[] data)
         {
             mimeType = "application/octet-stream";
@@ -1429,7 +1494,10 @@ namespace ProjecaoICMDesktop
             if (string.IsNullOrEmpty(hash) || !Regex.IsMatch(hash, "^[a-fA-F0-9]{16,64}$"))
                 return false;
             string cleanHash = hash.ToLowerInvariant();
-            List<string> paths = ResolveCiasDbPaths();
+            List<string> paths = new List<string>();
+            paths.AddRange(ResolveCiasDbPaths());
+            paths.AddRange(ResolveUserDbPaths());
+            paths.Add(_dbPath);
             if (paths.Count == 0) return false;
 
             lock (_dbSync)
@@ -1893,27 +1961,209 @@ namespace ProjecaoICMDesktop
             };
         }
 
-        public bool DeleteHymn(long hymnId)
+        private List<string> AllCandidateDbPaths()
         {
-            if (hymnId <= 0) return false;
-            lock (_dbSync)
+            List<string> all = new List<string>();
+            HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            Action<string> addPath = delegate(string p)
             {
-                string owner = FindOwnerDbPath(hymnId, null);
-                if (string.IsNullOrEmpty(owner)) return false;
-                IntPtr db = OpenOrCreateDbAt(owner);
+                if (string.IsNullOrEmpty(p) || !File.Exists(p)) return;
+                string full = Path.GetFullPath(p);
+                if (seen.Add(full)) all.Add(full);
+            };
+            addPath(_dbPath);
+            foreach (string u in ResolveUserDbPaths()) addPath(u);
+            foreach (string c in ResolveCiasDbPaths()) addPath(c);
+            return all;
+        }
+
+        private string FindCollectionOwnerDbPath(long collectionId)
+        {
+            if (collectionId <= 0) return null;
+            foreach (string cand in AllCandidateDbPaths())
+            {
+                IntPtr db = OpenReadOnlyDb(cand);
+                if (db == IntPtr.Zero) continue;
                 try
                 {
-                    ExecSql(db, "PRAGMA foreign_keys = ON;");
-                    IntPtr st = Prepare(db, "DELETE FROM hymns WHERE id = ?");
+                    IntPtr st = Prepare(db, "SELECT 1 FROM collections WHERE id = ? LIMIT 1");
                     try
                     {
-                        SqliteNative.sqlite3_bind_int64(st, 1, hymnId);
-                        return SqliteNative.sqlite3_step(st) == SqliteNative.SQLITE_DONE;
+                        SqliteNative.sqlite3_bind_int64(st, 1, collectionId);
+                        if (SqliteNative.sqlite3_step(st) == SqliteNative.SQLITE_ROW) return cand;
                     }
                     finally { SqliteNative.sqlite3_finalize(st); }
                 }
+                catch { }
                 finally { SqliteNative.sqlite3_close_v2(db); }
             }
+            return null;
+        }
+
+        public bool DeleteHymn(long hymnId)
+        {
+            return DeleteHymn(hymnId, null);
+        }
+
+        public bool DeleteHymn(long hymnId, string uid)
+        {
+            string cleanUid = (uid ?? "").Trim();
+            if (hymnId <= 0 && string.IsNullOrEmpty(cleanUid)) return false;
+            int totalDeleted = 0;
+            lock (_dbSync)
+            {
+                foreach (string dbFile in AllCandidateDbPaths())
+                {
+                    IntPtr db = OpenWritableDb(dbFile);
+                    if (db == IntPtr.Zero) continue;
+                    List<IntPtr> allocs = new List<IntPtr>();
+                    try
+                    {
+                        ExecSql(db, "PRAGMA foreign_keys = ON; BEGIN IMMEDIATE;");
+                        if (hymnId > 0)
+                        {
+                            IntPtr stDelSl = Prepare(db, "DELETE FROM hymn_slides WHERE hymn_id = ?");
+                            try { SqliteNative.sqlite3_bind_int64(stDelSl, 1, hymnId); SqliteNative.sqlite3_step(stDelSl); }
+                            finally { SqliteNative.sqlite3_finalize(stDelSl); }
+
+                            IntPtr st = Prepare(db, "DELETE FROM hymns WHERE id = ?");
+                            try
+                            {
+                                SqliteNative.sqlite3_bind_int64(st, 1, hymnId);
+                                if (SqliteNative.sqlite3_step(st) == SqliteNative.SQLITE_DONE)
+                                    totalDeleted += SqliteNative.sqlite3_changes(db);
+                            }
+                            finally { SqliteNative.sqlite3_finalize(st); }
+                        }
+                        else
+                        {
+                            IntPtr stDelSl = Prepare(db, "DELETE FROM hymn_slides WHERE hymn_id IN (SELECT id FROM hymns WHERE uid = ?)");
+                            try { BindUtf8(stDelSl, 1, cleanUid, allocs); SqliteNative.sqlite3_step(stDelSl); }
+                            finally { SqliteNative.sqlite3_finalize(stDelSl); }
+
+                            IntPtr st = Prepare(db, "DELETE FROM hymns WHERE uid = ?");
+                            try
+                            {
+                                BindUtf8(st, 1, cleanUid, allocs);
+                                if (SqliteNative.sqlite3_step(st) == SqliteNative.SQLITE_DONE)
+                                    totalDeleted += SqliteNative.sqlite3_changes(db);
+                            }
+                            finally { SqliteNative.sqlite3_finalize(st); }
+                        }
+                        ExecSql(db, "COMMIT;");
+                    }
+                    catch
+                    {
+                        try { ExecSql(db, "ROLLBACK;"); } catch { }
+                    }
+                    finally
+                    {
+                        foreach (IntPtr p in allocs) Marshal.FreeHGlobal(p);
+                        SqliteNative.sqlite3_close_v2(db);
+                    }
+                }
+            }
+            return totalDeleted > 0;
+        }
+
+        public bool DeleteCollection(long collectionId)
+        {
+            if (collectionId <= 0) return false;
+            int totalDeleted = 0;
+            lock (_dbSync)
+            {
+                foreach (string dbFile in AllCandidateDbPaths())
+                {
+                    IntPtr db = OpenWritableDb(dbFile);
+                    if (db == IntPtr.Zero) continue;
+                    try
+                    {
+                        ExecSql(db, "PRAGMA foreign_keys = ON; BEGIN IMMEDIATE;");
+                        IntPtr stSl = Prepare(db, "DELETE FROM hymn_slides WHERE hymn_id IN (SELECT id FROM hymns WHERE collection_id = ?)");
+                        try { SqliteNative.sqlite3_bind_int64(stSl, 1, collectionId); SqliteNative.sqlite3_step(stSl); }
+                        finally { SqliteNative.sqlite3_finalize(stSl); }
+
+                        IntPtr stHy = Prepare(db, "DELETE FROM hymns WHERE collection_id = ?");
+                        try
+                        {
+                            SqliteNative.sqlite3_bind_int64(stHy, 1, collectionId);
+                            if (SqliteNative.sqlite3_step(stHy) == SqliteNative.SQLITE_DONE)
+                                totalDeleted += SqliteNative.sqlite3_changes(db);
+                        }
+                        finally { SqliteNative.sqlite3_finalize(stHy); }
+
+                        IntPtr stAs = Prepare(db, "DELETE FROM collection_assets WHERE collection_id = ?");
+                        try
+                        {
+                            SqliteNative.sqlite3_bind_int64(stAs, 1, collectionId);
+                            if (SqliteNative.sqlite3_step(stAs) == SqliteNative.SQLITE_DONE)
+                                totalDeleted += SqliteNative.sqlite3_changes(db);
+                        }
+                        finally { SqliteNative.sqlite3_finalize(stAs); }
+
+                        IntPtr stCol = Prepare(db, "DELETE FROM collections WHERE id = ?");
+                        try
+                        {
+                            SqliteNative.sqlite3_bind_int64(stCol, 1, collectionId);
+                            if (SqliteNative.sqlite3_step(stCol) == SqliteNative.SQLITE_DONE)
+                                totalDeleted += SqliteNative.sqlite3_changes(db);
+                        }
+                        finally { SqliteNative.sqlite3_finalize(stCol); }
+
+                        ExecSql(db, "COMMIT;");
+                    }
+                    catch
+                    {
+                        try { ExecSql(db, "ROLLBACK;"); } catch { }
+                    }
+                    finally { SqliteNative.sqlite3_close_v2(db); }
+                }
+            }
+            return totalDeleted > 0;
+        }
+
+        public Dictionary<string, object> RenameCollection(long collectionId, string name)
+        {
+            if (collectionId <= 0) throw new ArgumentException("ID de pasta inválido.");
+            string cleanName = (name ?? "").Trim();
+            if (string.IsNullOrEmpty(cleanName)) throw new ArgumentException("Nome de pasta inválido.");
+            string now = DateTime.UtcNow.ToString("o");
+            int updated = 0;
+
+            lock (_dbSync)
+            {
+                foreach (string dbFile in AllCandidateDbPaths())
+                {
+                    IntPtr db = OpenWritableDb(dbFile);
+                    if (db == IntPtr.Zero) continue;
+                    List<IntPtr> allocs = new List<IntPtr>();
+                    try
+                    {
+                        IntPtr st = Prepare(db, "UPDATE collections SET name = ?, updated_at = ? WHERE id = ?");
+                        try
+                        {
+                            BindUtf8(st, 1, cleanName, allocs);
+                            BindUtf8(st, 2, now, allocs);
+                            SqliteNative.sqlite3_bind_int64(st, 3, collectionId);
+                            if (SqliteNative.sqlite3_step(st) == SqliteNative.SQLITE_DONE)
+                                updated += SqliteNative.sqlite3_changes(db);
+                        }
+                        finally { SqliteNative.sqlite3_finalize(st); }
+                    }
+                    finally
+                    {
+                        foreach (IntPtr p in allocs) Marshal.FreeHGlobal(p);
+                        SqliteNative.sqlite3_close_v2(db);
+                    }
+                }
+            }
+
+            return new Dictionary<string, object>
+            {
+                { "id", collectionId },
+                { "name", cleanName },
+                { "updated", updated > 0 }
+            };
         }
 
         public Dictionary<string, object> CreateCollection(string name, string edition)
@@ -1923,29 +2173,43 @@ namespace ProjecaoICMDesktop
             string slug = Regex.Replace(NormalizeSearchText(cleanName), @"[^a-z0-9]+", "-").Trim('-');
             if (string.IsNullOrEmpty(slug)) slug = "pasta-" + Guid.NewGuid().ToString("N").Substring(0, 6);
             string now = DateTime.UtcNow.ToString("o");
-            long newId = 2001;
-            int sortOrder = 10;
+            long maxColId = 2000;
+            int maxSort = 9;
 
             lock (_dbSync)
             {
+                foreach (string cand in AllCandidateDbPaths())
+                {
+                    IntPtr rdb = OpenReadOnlyDb(cand);
+                    if (rdb == IntPtr.Zero) continue;
+                    try
+                    {
+                        IntPtr stOrd = Prepare(rdb, "SELECT COALESCE(MAX(id), 0), COALESCE(MAX(sort_order), 0) FROM collections");
+                        try
+                        {
+                            if (SqliteNative.sqlite3_step(stOrd) == SqliteNative.SQLITE_ROW)
+                            {
+                                long mid = SqliteNative.sqlite3_column_int64(stOrd, 0);
+                                int mord = SqliteNative.sqlite3_column_int(stOrd, 1);
+                                if (mid > maxColId) maxColId = mid;
+                                if (mord > maxSort) maxSort = mord;
+                            }
+                        }
+                        finally { SqliteNative.sqlite3_finalize(stOrd); }
+                    }
+                    catch { }
+                    finally { SqliteNative.sqlite3_close_v2(rdb); }
+                }
+
+                long newId = maxColId + 1L;
+                int sortOrder = maxSort + 1;
+
                 int shardIdx;
                 string shardPath;
                 IntPtr db = OpenWritableUserShardDb(out shardIdx, out shardPath);
                 List<IntPtr> allocs = new List<IntPtr>();
                 try
                 {
-                    IntPtr stOrd = Prepare(db, "SELECT COALESCE(MAX(id), 2000), COALESCE(MAX(sort_order) + 1, 10) FROM collections");
-                    try
-                    {
-                        if (SqliteNative.sqlite3_step(stOrd) == SqliteNative.SQLITE_ROW)
-                        {
-                            long maxId = SqliteNative.sqlite3_column_int64(stOrd, 0);
-                            newId = (maxId < 2000 ? 2000 : maxId) + 1L;
-                            sortOrder = SqliteNative.sqlite3_column_int(stOrd, 1);
-                        }
-                    }
-                    finally { SqliteNative.sqlite3_finalize(stOrd); }
-
                     string finalSlug = slug + "-" + newId;
                     IntPtr stIn = Prepare(db, "INSERT INTO collections (id, slug, name, edition, is_primary, sort_order, updated_at) VALUES (?, ?, ?, ?, 0, ?, ?)");
                     try
@@ -1982,7 +2246,9 @@ namespace ProjecaoICMDesktop
             string now = DateTime.UtcNow.ToString("o");
             lock (_dbSync)
             {
-                IntPtr db = OpenDb();
+                string ownerDb = FindCollectionOwnerDbPath(collectionId);
+                IntPtr db = !string.IsNullOrEmpty(ownerDb) ? OpenOrCreateDbAt(ownerDb) : OpenDb();
+                EnsureSchemaOnDb(db);
                 List<IntPtr> allocs = new List<IntPtr>();
                 try
                 {
@@ -2128,8 +2394,9 @@ namespace ProjecaoICMDesktop
         private const string NsP = "http://schemas.openxmlformats.org/presentationml/2006/main";
         private const string NsA = "http://schemas.openxmlformats.org/drawingml/2006/main";
         private const string NsR = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
-        private static readonly Regex LabelRegex = new Regex(@"^(BIS|\(?\d+\s*[Xx]\)?|\[[HMhm]{1,3}\]|H|M|CORO|FINAL:?)$", RegexOptions.IgnoreCase);
+        private static readonly Regex LabelRegex = new Regex(@"^(BIS|\(?\d+\s*[Xx]\)?|\[[HMhm]{1,3}\]|H|M|CORO|FINAL:?|VAR[ÕO]ES|SERVAS|TODOS)$", RegexOptions.IgnoreCase);
         private static readonly Regex TitleNumRegex = new Regex(@"^0*(\d{1,4})\s*[–—\-]\s*(.+)$");
+        private static readonly Regex LiturgicalLineRegex = new Regex(@"^(CORO|REFR[ÃA]O|FINAL|INSTRUMENTO|BIS|\(?\d+\s*[Xx]\)?|\[?[HM]{1,3}\]?|VAR[ÕO]ES|SERVAS|TODOS)\b", RegexOptions.IgnoreCase);
 
         private class RunInfo
         {
@@ -2341,35 +2608,60 @@ namespace ProjecaoICMDesktop
             ParsedSlideData res = new ParsedSlideData { Role = "verse", Label = "", RawText = "", Html = "" };
             List<ShapeInfo> braces = new List<ShapeInfo>();
             List<ShapeInfo> repLabels = new List<ShapeInfo>();
-            List<ShapeInfo> lyricShapes = new List<ShapeInfo>();
+            List<ShapeInfo> candidates = new List<ShapeInfo>();
 
             foreach (ShapeInfo sh in shapes)
             {
-                if (sh.Joined == "Índice" && sh.X > 9500000 && sh.Y > 5800000) continue;
+                if (Regex.IsMatch(sh.Joined ?? "", @"^[ÍI]NDICE$", RegexOptions.IgnoreCase) && (sh.Y > 5000000 || sh.X > 8500000 || sh.Cx < 3000000)) continue;
                 if ((sh.Prst == "rightBrace" || sh.Prst == "custGeom") && string.IsNullOrEmpty(sh.Joined))
                 {
                     braces.Add(sh);
                     continue;
                 }
-                if (sh.NonEmpty.Count == 1 && TitleNumRegex.IsMatch(sh.NonEmpty[0].Plain))
-                {
-                    bool isGold = false;
-                    foreach (RunInfo r in sh.NonEmpty[0].Runs)
-                    {
-                        if (r.Color == "DCCC67" || r.Color == "DCCD74") { isGold = true; break; }
-                    }
-                    if (isGold || sh.Y < 1000000 || sh.Y > 5500000)
-                    {
-                        res.TitleFound = sh.NonEmpty[0].Plain;
-                        continue;
-                    }
-                }
-                if (sh.NonEmpty.Count == 1 && LabelRegex.IsMatch(sh.Joined) && sh.Cx < 3200000)
+                if (sh.NonEmpty.Count == 1 && LabelRegex.IsMatch(sh.Joined) && sh.Cx < 3500000)
                 {
                     repLabels.Add(sh);
                     continue;
                 }
-                if (sh.NonEmpty.Count > 0) lyricShapes.Add(sh);
+                if (sh.NonEmpty.Count > 0) candidates.Add(sh);
+            }
+
+            List<ShapeInfo> lyricShapes = new List<ShapeInfo>();
+            foreach (ShapeInfo sh in candidates)
+            {
+                bool isGoldOrYellow = false;
+                foreach (ParaInfo pi in sh.NonEmpty)
+                {
+                    foreach (RunInfo r in pi.Runs)
+                    {
+                        if (r.Color == "DCCC67" || r.Color == "DCCD74" || r.Color == "FFFF00" || r.Color == "FFFF66" || r.Color == "FFC000")
+                        { isGoldOrYellow = true; break; }
+                    }
+                    if (isGoldOrYellow) break;
+                }
+
+                if (sh.NonEmpty.Count <= 2 && TitleNumRegex.IsMatch(sh.Joined))
+                {
+                    if (isGoldOrYellow || sh.Y < 1150000 || sh.Y > 5500000)
+                    {
+                        res.TitleFound = sh.Joined;
+                        continue;
+                    }
+                }
+
+                // Caixa separada de título não numerado no topo (ex: Louvores Avulsos) ou rodapé dourado
+                if (candidates.Count >= 2 && sh.NonEmpty.Count <= 2 && !LiturgicalLineRegex.IsMatch(sh.Joined))
+                {
+                    bool isTopHeader = (sh.Y < 1150000 && sh.Cy < 1600000);
+                    bool isBottomGoldHeader = (sh.Y > 5500000 && sh.Cy < 1300000 && isGoldOrYellow);
+                    if (isTopHeader || isBottomGoldHeader)
+                    {
+                        if (string.IsNullOrEmpty(res.TitleFound)) res.TitleFound = sh.Joined;
+                        continue;
+                    }
+                }
+
+                lyricShapes.Add(sh);
             }
 
             if (lyricShapes.Count == 0) return res;
@@ -2508,6 +2800,741 @@ namespace ProjecaoICMDesktop
         {
             public int SlideNum;
             public string NumberStr;
+            public string LinkTitle;
+        }
+
+        private class RichAnimSpec
+        {
+            public string ClassName;
+            public int DelayMs;
+            public int DurMs;
+            public double DxPct;
+            public double DyPct;
+        }
+
+        private class RichThemeContext
+        {
+            public double Sw = 12192000.0;
+            public double Sh = 6858000.0;
+            public double PtTo1080 = 2.0;
+            public Dictionary<string, ZipArchiveEntry> EntryMap = new Dictionary<string, ZipArchiveEntry>(StringComparer.OrdinalIgnoreCase);
+            public Dictionary<string, string> ThemeColors = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            public Dictionary<string, string> ClrMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            public Dictionary<string, string> PathToAssetHash = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            public Dictionary<string, PptxMediaAsset> Assets = new Dictionary<string, PptxMediaAsset>(StringComparer.OrdinalIgnoreCase);
+        }
+
+        private static string ComputeSha1Hex(byte[] bytes)
+        {
+            using (SHA1 sha = SHA1.Create())
+            {
+                byte[] h = sha.ComputeHash(bytes);
+                StringBuilder sb = new StringBuilder(h.Length * 2);
+                for (int i = 0; i < h.Length; i++) sb.Append(h[i].ToString("x2"));
+                return sb.ToString();
+            }
+        }
+
+        private static string NormalizeZipTarget(string baseDir, string target)
+        {
+            string combined = string.IsNullOrEmpty(baseDir) ? target : (baseDir.TrimEnd('/') + "/" + target);
+            string[] segs = combined.Replace('\\', '/').Split('/');
+            List<string> stack = new List<string>();
+            for (int i = 0; i < segs.Length; i++)
+            {
+                string s = segs[i];
+                if (string.IsNullOrEmpty(s) || s == ".") continue;
+                if (s == "..") { if (stack.Count > 0) stack.RemoveAt(stack.Count - 1); }
+                else stack.Add(s);
+            }
+            return string.Join("/", stack.ToArray());
+        }
+
+        private static string ZipEntryDir(string entryPath)
+        {
+            int idx = (entryPath ?? "").LastIndexOf('/');
+            return idx > 0 ? entryPath.Substring(0, idx) : "";
+        }
+
+        private static string RelsPathFor(string partPath)
+        {
+            string dir = ZipEntryDir(partPath);
+            string name = partPath.Substring(dir.Length).TrimStart('/');
+            return (string.IsNullOrEmpty(dir) ? "_rels/" : (dir + "/_rels/")) + name + ".rels";
+        }
+
+        private static Dictionary<string, string> ReadRelsTargets(RichThemeContext ctx, string partPath)
+        {
+            Dictionary<string, string> map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            string rp = RelsPathFor(partPath);
+            ZipArchiveEntry e;
+            if (!ctx.EntryMap.TryGetValue(rp, out e)) return map;
+            try
+            {
+                XmlDocument rDoc = new XmlDocument();
+                using (MemoryStream ms = new MemoryStream(ReadEntryBytes(e))) rDoc.Load(ms);
+                if (rDoc.DocumentElement != null)
+                {
+                    foreach (XmlNode n in rDoc.DocumentElement.ChildNodes)
+                    {
+                        if (n.Attributes != null && n.Attributes["Id"] != null && n.Attributes["Target"] != null)
+                        {
+                            string tp = NormalizeZipTarget(ZipEntryDir(partPath), n.Attributes["Target"].Value);
+                            map[n.Attributes["Id"].Value] = tp;
+                        }
+                    }
+                }
+            }
+            catch { }
+            return map;
+        }
+
+        private static PptxMediaAsset OptimizeRichImageBytes(string zipPath, byte[] rawBytes)
+        {
+            string ext = Path.GetExtension(zipPath ?? "").ToLowerInvariant();
+            if (rawBytes == null || rawBytes.Length == 0) return null;
+            if (ext == ".gif")
+                return new PptxMediaAsset { MimeType = "image/gif", Ext = ".gif", Data = rawBytes };
+            if (ext == ".svg")
+                return new PptxMediaAsset { MimeType = "image/svg+xml", Ext = ".svg", Data = rawBytes };
+
+            try
+            {
+                using (MemoryStream ms = new MemoryStream(rawBytes))
+                {
+                    if (ext == ".emf" || ext == ".wmf")
+                    {
+                        using (Metafile mf = new Metafile(ms))
+                        {
+                            int w = Math.Max(16, Math.Min(1280, mf.Width));
+                            int h = Math.Max(16, Math.Min(720, mf.Height));
+                            using (Bitmap bmp = new Bitmap(w, h, PixelFormat.Format32bppArgb))
+                            using (Graphics g = Graphics.FromImage(bmp))
+                            {
+                                g.Clear(Color.Transparent);
+                                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                                g.DrawImage(mf, 0, 0, w, h);
+                                using (MemoryStream outMs = new MemoryStream())
+                                {
+                                    bmp.Save(outMs, ImageFormat.Png);
+                                    return new PptxMediaAsset { MimeType = "image/png", Ext = ".png", Data = outMs.ToArray() };
+                                }
+                            }
+                        }
+                    }
+
+                    using (Image img = Image.FromStream(ms, false, false))
+                    {
+                        int nw = img.Width;
+                        int nh = img.Height;
+                        if (nw > 1280 || nh > 720)
+                        {
+                            double ratio = Math.Min(1280.0 / Math.Max(1, nw), 720.0 / Math.Max(1, nh));
+                            nw = Math.Max(1, (int)Math.Round(nw * ratio));
+                            nh = Math.Max(1, (int)Math.Round(nh * ratio));
+                        }
+                        else if (rawBytes.Length <= 220 * 1024 && (ext == ".png" || ext == ".jpg" || ext == ".jpeg"))
+                        {
+                            string mime = (ext == ".png") ? "image/png" : "image/jpeg";
+                            string normExt = (ext == ".png") ? ".png" : ".jpg";
+                            return new PptxMediaAsset { MimeType = mime, Ext = normExt, Data = rawBytes };
+                        }
+
+                        bool isJpg = (ext == ".jpg" || ext == ".jpeg");
+                        using (Bitmap bmp = new Bitmap(nw, nh, isJpg ? PixelFormat.Format24bppRgb : PixelFormat.Format32bppArgb))
+                        using (Graphics g = Graphics.FromImage(bmp))
+                        {
+                            if (!isJpg) g.Clear(Color.Transparent);
+                            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                            g.DrawImage(img, 0, 0, nw, nh);
+                            using (MemoryStream outMs = new MemoryStream())
+                            {
+                                if (isJpg)
+                                    bmp.Save(outMs, ImageFormat.Jpeg);
+                                else
+                                    bmp.Save(outMs, ImageFormat.Png);
+                                return new PptxMediaAsset
+                                {
+                                    MimeType = isJpg ? "image/jpeg" : "image/png",
+                                    Ext = isJpg ? ".jpg" : ".png",
+                                    Data = outMs.ToArray()
+                                };
+                            }
+                        }
+                    }
+                }
+            }
+            catch
+            {
+                string fallbackMime = (ext == ".jpg" || ext == ".jpeg") ? "image/jpeg" : "image/png";
+                return new PptxMediaAsset { MimeType = fallbackMime, Ext = string.IsNullOrEmpty(ext) ? ".png" : ext, Data = rawBytes };
+            }
+        }
+
+        private static string RegisterRichMedia(RichThemeContext ctx, string zipMediaPath)
+        {
+            if (string.IsNullOrEmpty(zipMediaPath)) return null;
+            string existingHash;
+            if (ctx.PathToAssetHash.TryGetValue(zipMediaPath, out existingHash)) return existingHash;
+            ZipArchiveEntry e;
+            if (!ctx.EntryMap.TryGetValue(zipMediaPath, out e)) return null;
+            PptxMediaAsset asset = OptimizeRichImageBytes(zipMediaPath, ReadEntryBytes(e));
+            if (asset == null || asset.Data == null || asset.Data.Length == 0) return null;
+            string hash = ComputeSha1Hex(asset.Data);
+            ctx.PathToAssetHash[zipMediaPath] = hash;
+            if (!ctx.Assets.ContainsKey(hash)) ctx.Assets[hash] = asset;
+            return hash;
+        }
+
+        private static string ResolveColorHex(RichThemeContext ctx, XmlNode colorParent, XmlNamespaceManager nsm)
+        {
+            if (colorParent == null) return "";
+            XmlNode srgb = colorParent.SelectSingleNode("a:srgbClr", nsm);
+            if (srgb != null && srgb.Attributes != null && srgb.Attributes["val"] != null)
+                return "#" + srgb.Attributes["val"].Value.ToLowerInvariant();
+            XmlNode sysClr = colorParent.SelectSingleNode("a:sysClr", nsm);
+            if (sysClr != null && sysClr.Attributes != null && sysClr.Attributes["lastClr"] != null)
+                return "#" + sysClr.Attributes["lastClr"].Value.ToLowerInvariant();
+            XmlNode sch = colorParent.SelectSingleNode("a:schemeClr", nsm);
+            if (sch != null && sch.Attributes != null && sch.Attributes["val"] != null)
+            {
+                string k = sch.Attributes["val"].Value;
+                string mapped;
+                if (ctx.ClrMap.TryGetValue(k, out mapped)) k = mapped;
+                string hex;
+                if (ctx.ThemeColors.TryGetValue(k, out hex)) return hex;
+            }
+            return "";
+        }
+
+        private static string ParseFillCss(RichThemeContext ctx, XmlNode container, string partPath, XmlNamespaceManager nsm)
+        {
+            if (container == null) return "";
+            XmlNode solid = container.SelectSingleNode("a:solidFill", nsm);
+            if (solid != null)
+            {
+                string hx = ResolveColorHex(ctx, solid, nsm);
+                if (!string.IsNullOrEmpty(hx)) return "background-color:" + hx + ";";
+            }
+            XmlNode grad = container.SelectSingleNode("a:gradFill", nsm);
+            if (grad != null)
+            {
+                XmlNodeList gss = grad.SelectNodes("a:gsLst/a:gs", nsm);
+                List<string> stops = new List<string>();
+                if (gss != null)
+                {
+                    foreach (XmlNode gs in gss)
+                    {
+                        string hx = ResolveColorHex(ctx, gs, nsm);
+                        if (string.IsNullOrEmpty(hx)) continue;
+                        double pos = 0;
+                        if (gs.Attributes != null && gs.Attributes["pos"] != null)
+                        {
+                            double pVal;
+                            if (double.TryParse(gs.Attributes["pos"].Value, out pVal)) pos = pVal / 1000.0;
+                        }
+                        stops.Add(hx + " " + pos.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + "%");
+                    }
+                }
+                if (stops.Count >= 2)
+                {
+                    int deg = 180;
+                    XmlNode lin = grad.SelectSingleNode("a:lin", nsm);
+                    if (lin != null && lin.Attributes != null && lin.Attributes["ang"] != null)
+                    {
+                        double a;
+                        if (double.TryParse(lin.Attributes["ang"].Value, out a))
+                            deg = ((int)Math.Round(a / 60000.0) + 90) % 360;
+                    }
+                    return "background:linear-gradient(" + deg + "deg, " + string.Join(", ", stops.ToArray()) + ");";
+                }
+                if (stops.Count == 1)
+                    return "background-color:" + stops[0].Split(' ')[0] + ";";
+            }
+            XmlNode blipFill = container.SelectSingleNode("a:blipFill", nsm);
+            if (blipFill != null && !string.IsNullOrEmpty(partPath))
+            {
+                XmlNode blip = blipFill.SelectSingleNode("a:blip", nsm);
+                if (blip != null && blip.Attributes != null)
+                {
+                    XmlAttribute rIdAttr = blip.Attributes["r:embed"] ?? blip.Attributes["embed", NsR];
+                    if (rIdAttr != null)
+                    {
+                        Dictionary<string, string> rels = ReadRelsTargets(ctx, partPath);
+                        string tgt;
+                        if (rels.TryGetValue(rIdAttr.Value, out tgt))
+                        {
+                            string hash = RegisterRichMedia(ctx, tgt);
+                            if (!string.IsNullOrEmpty(hash))
+                                return "background-image:url('/api/db/asset?hash=" + hash + "');background-size:100% 100%;background-repeat:no-repeat;";
+                        }
+                    }
+                }
+            }
+            return "";
+        }
+
+        private static void InitRichTheme(RichThemeContext ctx, ZipArchive zip)
+        {
+            foreach (ZipArchiveEntry e in zip.Entries)
+                ctx.EntryMap[e.FullName.Replace('\\', '/')] = e;
+
+            ZipArchiveEntry prsEntry;
+            if (ctx.EntryMap.TryGetValue("ppt/presentation.xml", out prsEntry))
+            {
+                try
+                {
+                    XmlDocument pDoc = new XmlDocument();
+                    using (MemoryStream ms = new MemoryStream(ReadEntryBytes(prsEntry))) pDoc.Load(ms);
+                    XmlNamespaceManager nsm = new XmlNamespaceManager(pDoc.NameTable);
+                    nsm.AddNamespace("p", NsP); nsm.AddNamespace("a", NsA);
+                    XmlNode sz = pDoc.SelectSingleNode("//p:sldSz", nsm);
+                    if (sz != null && sz.Attributes != null)
+                    {
+                        double w, h;
+                        if (sz.Attributes["cx"] != null && double.TryParse(sz.Attributes["cx"].Value, out w) && w > 0) ctx.Sw = w;
+                        if (sz.Attributes["cy"] != null && double.TryParse(sz.Attributes["cy"].Value, out h) && h > 0) ctx.Sh = h;
+                    }
+                }
+                catch { }
+            }
+            ctx.PtTo1080 = 1080.0 / Math.Max(1.0, ctx.Sh / 12700.0);
+
+            ZipArchiveEntry thEntry;
+            if (ctx.EntryMap.TryGetValue("ppt/theme/theme1.xml", out thEntry))
+            {
+                try
+                {
+                    XmlDocument tDoc = new XmlDocument();
+                    using (MemoryStream ms = new MemoryStream(ReadEntryBytes(thEntry))) tDoc.Load(ms);
+                    XmlNamespaceManager nsm = new XmlNamespaceManager(tDoc.NameTable);
+                    nsm.AddNamespace("a", NsA);
+                    XmlNode cs = tDoc.SelectSingleNode("//a:clrScheme", nsm);
+                    if (cs != null)
+                    {
+                        foreach (XmlNode ch in cs.ChildNodes)
+                        {
+                            if (ch.NodeType != XmlNodeType.Element) continue;
+                            XmlNode srgb = ch.SelectSingleNode("a:srgbClr", nsm);
+                            XmlNode sys = ch.SelectSingleNode("a:sysClr", nsm);
+                            if (srgb != null && srgb.Attributes["val"] != null)
+                                ctx.ThemeColors[ch.LocalName] = "#" + srgb.Attributes["val"].Value.ToLowerInvariant();
+                            else if (sys != null && sys.Attributes["lastClr"] != null)
+                                ctx.ThemeColors[ch.LocalName] = "#" + sys.Attributes["lastClr"].Value.ToLowerInvariant();
+                        }
+                    }
+                }
+                catch { }
+            }
+
+            ZipArchiveEntry mEntry;
+            if (ctx.EntryMap.TryGetValue("ppt/slideMasters/slideMaster1.xml", out mEntry))
+            {
+                try
+                {
+                    XmlDocument mDoc = new XmlDocument();
+                    using (MemoryStream ms = new MemoryStream(ReadEntryBytes(mEntry))) mDoc.Load(ms);
+                    XmlNamespaceManager nsm = new XmlNamespaceManager(mDoc.NameTable);
+                    nsm.AddNamespace("p", NsP);
+                    XmlNode cm = mDoc.SelectSingleNode("//p:clrMap", nsm);
+                    if (cm != null && cm.Attributes != null)
+                    {
+                        foreach (XmlAttribute at in cm.Attributes)
+                            ctx.ClrMap[at.LocalName] = at.Value;
+                    }
+                }
+                catch { }
+            }
+        }
+
+        private static Dictionary<string, RichAnimSpec> ExtractRichTimingMap(XmlDocument doc, XmlNamespaceManager nsm)
+        {
+            Dictionary<string, RichAnimSpec> map = new Dictionary<string, RichAnimSpec>(StringComparer.OrdinalIgnoreCase);
+            XmlNode timing = doc.SelectSingleNode("//p:timing", nsm);
+            if (timing == null) return map;
+
+            XmlNodeList pars = timing.SelectNodes(".//p:par/p:cTn", nsm);
+            if (pars == null) return map;
+            int effOrder = 0;
+            foreach (XmlNode ctn in pars)
+            {
+                if (ctn.Attributes == null || ctn.Attributes["nodeType"] == null) continue;
+                string nt = ctn.Attributes["nodeType"].Value;
+                if (nt != "clickEffect" && nt != "withEffect" && nt != "afterEffect") continue;
+
+                XmlNodeList spTgts = ctn.SelectNodes(".//p:spTgt", nsm);
+                if (spTgts == null || spTgts.Count == 0) continue;
+
+                string presetClass = ctn.Attributes["presetClass"] != null ? ctn.Attributes["presetClass"].Value : "entr";
+                string prId = ctn.Attributes["presetID"] != null ? ctn.Attributes["presetID"].Value : "";
+                string prSub = ctn.Attributes["presetSubtype"] != null ? ctn.Attributes["presetSubtype"].Value : "";
+
+                int delayMs = effOrder * 260;
+                int delayRaw;
+                if (ctn.Attributes["delay"] != null && int.TryParse(ctn.Attributes["delay"].Value, out delayRaw) && delayRaw > 0 && delayRaw < 15000)
+                    delayMs = Math.Max(delayMs, delayRaw);
+                if (delayMs > 4500) delayMs = 4500;
+
+                int durMs = 600;
+                XmlNode durEl = ctn.SelectSingleNode(".//p:cBhvr/p:cTn[@dur]", nsm);
+                int durRaw;
+                if (durEl != null && durEl.Attributes["dur"] != null && int.TryParse(durEl.Attributes["dur"].Value, out durRaw) && durRaw >= 150 && durRaw <= 6000)
+                    durMs = durRaw;
+
+                string cls = (presetClass == "exit") ? "icm-anim-fadeOut" : "icm-anim-fadeIn";
+                double dxPct = 0.0, dyPct = 0.0;
+
+                XmlNode motionEl = ctn.SelectSingleNode(".//p:animMotion", nsm);
+                if (motionEl != null && motionEl.Attributes["path"] != null)
+                {
+                    MatchCollection nums = Regex.Matches(motionEl.Attributes["path"].Value, @"-?\d+(?:\.\d+)?");
+                    if (nums.Count >= 4)
+                    {
+                        double x0, y0, x1, y1;
+                        if (double.TryParse(nums[0].Value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out x0) &&
+                            double.TryParse(nums[1].Value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out y0) &&
+                            double.TryParse(nums[nums.Count - 2].Value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out x1) &&
+                            double.TryParse(nums[nums.Count - 1].Value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out y1))
+                        {
+                            dxPct = (x1 - x0) * 100.0;
+                            dyPct = (y1 - y0) * 100.0;
+                            cls = "icm-anim-motion";
+                        }
+                    }
+                }
+                else if (ctn.SelectSingleNode(".//p:animRot", nsm) != null)
+                {
+                    cls = "icm-anim-spin";
+                    if (durMs < 1200) durMs = 1500;
+                }
+                else if (ctn.SelectSingleNode(".//p:animScale", nsm) != null)
+                {
+                    cls = (presetClass == "emph") ? "icm-anim-pulse" : "icm-anim-zoomIn";
+                }
+                else if (prId == "22")
+                {
+                    if (prSub == "4") cls = "icm-anim-wipeUp";
+                    else if (prSub == "1") cls = "icm-anim-wipeDown";
+                    else if (prSub == "8") cls = "icm-anim-wipeLeft";
+                    else cls = "icm-anim-wipeRight";
+                }
+                else if (prId == "2")
+                {
+                    if (prSub == "1") cls = "icm-anim-flyTop";
+                    else if (prSub == "8") cls = "icm-anim-flyLeft";
+                    else if (prSub == "2") cls = "icm-anim-flyRight";
+                    else cls = "icm-anim-flyBottom";
+                }
+                else if (prId == "23") cls = "icm-anim-zoomIn";
+                else if (presetClass == "emph") cls = "icm-anim-pulse";
+
+                foreach (XmlNode tgt in spTgts)
+                {
+                    if (tgt.Attributes == null || tgt.Attributes["spid"] == null) continue;
+                    string spid = tgt.Attributes["spid"].Value;
+                    if (!map.ContainsKey(spid))
+                        map[spid] = new RichAnimSpec { ClassName = cls, DelayMs = delayMs, DurMs = durMs, DxPct = dxPct, DyPct = dyPct };
+                }
+                effOrder++;
+            }
+            return map;
+        }
+
+        private static void CollectRichLayers(
+            RichThemeContext ctx,
+            XmlNode container,
+            string slidePath,
+            Dictionary<string, string> slideRels,
+            Dictionary<string, RichAnimSpec> animMap,
+            XmlNamespaceManager nsm,
+            double tx, double ty, double sx, double sy,
+            StringBuilder layersHtml,
+            List<string> metaLines,
+            ref string foundTitle)
+        {
+            if (container == null) return;
+            foreach (XmlNode child in container.ChildNodes)
+            {
+                if (child.NodeType != XmlNodeType.Element) continue;
+                string tag = child.LocalName;
+                if (tag == "grpSp")
+                {
+                    XmlNode grpPr = child.SelectSingleNode("p:grpSpPr", nsm);
+                    XmlNode xfrm = grpPr != null ? grpPr.SelectSingleNode("a:xfrm", nsm) : null;
+                    if (xfrm == null)
+                    {
+                        CollectRichLayers(ctx, child, slidePath, slideRels, animMap, nsm, tx, ty, sx, sy, layersHtml, metaLines, ref foundTitle);
+                        continue;
+                    }
+                    double gx = 0, gy = 0, gcx = 1, gcy = 1, cx0 = 0, cy0 = 0, ccx = 1, ccy = 1;
+                    XmlNode off = xfrm.SelectSingleNode("a:off", nsm);
+                    XmlNode ext = xfrm.SelectSingleNode("a:ext", nsm);
+                    XmlNode chOff = xfrm.SelectSingleNode("a:chOff", nsm);
+                    XmlNode chExt = xfrm.SelectSingleNode("a:chExt", nsm);
+                    if (off != null && off.Attributes["x"] != null) double.TryParse(off.Attributes["x"].Value, out gx);
+                    if (off != null && off.Attributes["y"] != null) double.TryParse(off.Attributes["y"].Value, out gy);
+                    if (ext != null && ext.Attributes["cx"] != null) double.TryParse(ext.Attributes["cx"].Value, out gcx);
+                    if (ext != null && ext.Attributes["cy"] != null) double.TryParse(ext.Attributes["cy"].Value, out gcy);
+                    if (chOff != null && chOff.Attributes["x"] != null) double.TryParse(chOff.Attributes["x"].Value, out cx0);
+                    if (chOff != null && chOff.Attributes["y"] != null) double.TryParse(chOff.Attributes["y"].Value, out cy0);
+                    if (chExt != null && chExt.Attributes["cx"] != null) double.TryParse(chExt.Attributes["cx"].Value, out ccx); else ccx = gcx;
+                    if (chExt != null && chExt.Attributes["cy"] != null) double.TryParse(chExt.Attributes["cy"].Value, out ccy); else ccy = gcy;
+                    if (Math.Abs(ccx) < 1) ccx = 1;
+                    if (Math.Abs(ccy) < 1) ccy = 1;
+                    double nsx = sx * (gcx / ccx);
+                    double nsy = sy * (gcy / ccy);
+                    double ntx = tx + (gx - cx0 * (gcx / ccx)) * sx;
+                    double nty = ty + (gy - cy0 * (gcy / ccy)) * sy;
+                    CollectRichLayers(ctx, child, slidePath, slideRels, animMap, nsm, ntx, nty, nsx, nsy, layersHtml, metaLines, ref foundTitle);
+                }
+                else if (tag == "pic")
+                {
+                    XmlNode spPr = child.SelectSingleNode("p:spPr", nsm);
+                    XmlNode xfrm = spPr != null ? spPr.SelectSingleNode("a:xfrm", nsm) : null;
+                    if (xfrm == null) continue;
+                    double x = 0, y = 0, cx = 0, cy = 0;
+                    XmlNode off = xfrm.SelectSingleNode("a:off", nsm);
+                    XmlNode ext = xfrm.SelectSingleNode("a:ext", nsm);
+                    if (off != null && off.Attributes["x"] != null) double.TryParse(off.Attributes["x"].Value, out x);
+                    if (off != null && off.Attributes["y"] != null) double.TryParse(off.Attributes["y"].Value, out y);
+                    if (ext != null && ext.Attributes["cx"] != null) double.TryParse(ext.Attributes["cx"].Value, out cx);
+                    if (ext != null && ext.Attributes["cy"] != null) double.TryParse(ext.Attributes["cy"].Value, out cy);
+                    x = tx + x * sx; y = ty + y * sy; cx *= sx; cy *= sy;
+                    if (cx <= 0 || cy <= 0) continue;
+
+                    XmlNode blip = child.SelectSingleNode(".//p:blipFill/a:blip", nsm);
+                    if (blip == null || blip.Attributes == null) continue;
+                    XmlAttribute rIdAttr = blip.Attributes["r:embed"] ?? blip.Attributes["embed", NsR];
+                    if (rIdAttr == null) continue;
+                    string tgt;
+                    if (!slideRels.TryGetValue(rIdAttr.Value, out tgt)) continue;
+                    string hash = RegisterRichMedia(ctx, tgt);
+                    if (string.IsNullOrEmpty(hash)) continue;
+
+                    XmlNode cNvPr = child.SelectSingleNode(".//p:cNvPr", nsm);
+                    string spid = (cNvPr != null && cNvPr.Attributes["id"] != null) ? cNvPr.Attributes["id"].Value : "";
+                    RichAnimSpec anim;
+                    animMap.TryGetValue(spid, out anim);
+
+                    string inv = "";
+                    System.Globalization.CultureInfo ci = System.Globalization.CultureInfo.InvariantCulture;
+                    double lPct = (x / ctx.Sw) * 100.0;
+                    double tPct = (y / ctx.Sh) * 100.0;
+                    double wPct = (cx / ctx.Sw) * 100.0;
+                    double hPct = (cy / ctx.Sh) * 100.0;
+                    string cls = "rich-el rich-pic" + (anim != null ? (" " + anim.ClassName) : "");
+                    string animCss = anim != null ? string.Format(ci, "--icm-delay:{0}ms;--icm-dur:{1}ms;--icm-dx:{2:0.00}%;--icm-dy:{3:0.00}%;", anim.DelayMs, anim.DurMs, anim.DxPct, anim.DyPct) : "";
+                    inv = string.Format(ci, "position:absolute;left:{0:0.00}%;top:{1:0.00}%;width:{2:0.00}%;height:{3:0.00}%;{4}object-fit:fill;", lPct, tPct, wPct, hPct, animCss);
+                    layersHtml.Append("<img class=\"").Append(cls).Append("\" data-spid=\"").Append(EscapeXmlText(spid)).Append("\" src=\"/api/db/asset?hash=").Append(hash).Append("\" style=\"").Append(inv).Append("\" alt=\"\">");
+                }
+                else if (tag == "sp")
+                {
+                    XmlNode spPr = child.SelectSingleNode("p:spPr", nsm);
+                    XmlNode xfrm = spPr != null ? spPr.SelectSingleNode("a:xfrm", nsm) : null;
+                    if (xfrm == null) continue;
+                    double x = 0, y = 0, cx = 0, cy = 0;
+                    XmlNode off = xfrm.SelectSingleNode("a:off", nsm);
+                    XmlNode ext = xfrm.SelectSingleNode("a:ext", nsm);
+                    if (off != null && off.Attributes["x"] != null) double.TryParse(off.Attributes["x"].Value, out x);
+                    if (off != null && off.Attributes["y"] != null) double.TryParse(off.Attributes["y"].Value, out y);
+                    if (ext != null && ext.Attributes["cx"] != null) double.TryParse(ext.Attributes["cx"].Value, out cx);
+                    if (ext != null && ext.Attributes["cy"] != null) double.TryParse(ext.Attributes["cy"].Value, out cy);
+                    x = tx + x * sx; y = ty + y * sy; cx *= sx; cy *= sy;
+                    if (cx <= 0 || cy <= 0) continue;
+
+                    string fullTxt = (child.InnerText ?? "").Trim();
+                    if ((fullTxt.Equals("ÍNDICE", StringComparison.OrdinalIgnoreCase) || fullTxt.Equals("INDICE", StringComparison.OrdinalIgnoreCase)) &&
+                        (y > ctx.Sh * 0.7 || x > ctx.Sw * 0.7 || cx < ctx.Sw * 0.25))
+                        continue;
+
+                    if (string.IsNullOrEmpty(foundTitle) && TitleNumRegex.IsMatch(fullTxt) && (y < ctx.Sh * 0.22 || fullTxt.Length <= 80))
+                        foundTitle = Regex.Replace(fullTxt, @"\s+", " ").Trim();
+
+                    string fillCss = ParseFillCss(ctx, spPr, slidePath, nsm);
+                    XmlNode txBody = child.SelectSingleNode("p:txBody", nsm);
+                    StringBuilder pHtml = new StringBuilder();
+                    bool hasText = false;
+                    if (txBody != null)
+                    {
+                        XmlNodeList pNodes = txBody.SelectNodes("a:p", nsm);
+                        if (pNodes != null)
+                        {
+                            foreach (XmlNode p in pNodes)
+                            {
+                                string pPlain = Regex.Replace(p.InnerText ?? "", @"\s+", " ").Trim();
+                                if (!string.IsNullOrEmpty(pPlain))
+                                {
+                                    hasText = true;
+                                    if (Regex.IsMatch(pPlain, @"[A-Za-zÀ-ÿ0-9]")) metaLines.Add(pPlain);
+                                }
+                                StringBuilder rHtml = new StringBuilder();
+                                XmlNodeList runs = p.SelectNodes("a:r", nsm);
+                                if (runs != null)
+                                {
+                                    foreach (XmlNode r in runs)
+                                    {
+                                        XmlNode tNode = r.SelectSingleNode("a:t", nsm);
+                                        string txt = tNode != null ? (tNode.InnerText ?? "") : "";
+                                        if (string.IsNullOrEmpty(txt)) continue;
+                                        double fontPt = 36.0;
+                                        bool bold = false, italic = false;
+                                        string colorHex = "#ffffff";
+                                        XmlNode rPr = r.SelectSingleNode("a:rPr", nsm);
+                                        if (rPr != null)
+                                        {
+                                            if (rPr.Attributes["b"] != null && rPr.Attributes["b"].Value == "1") bold = true;
+                                            if (rPr.Attributes["i"] != null && rPr.Attributes["i"].Value == "1") italic = true;
+                                            int szVal;
+                                            if (rPr.Attributes["sz"] != null && int.TryParse(rPr.Attributes["sz"].Value, out szVal) && szVal > 0)
+                                                fontPt = szVal / 100.0;
+                                            string rc = ResolveColorHex(ctx, rPr, nsm);
+                                            if (!string.IsNullOrEmpty(rc)) colorHex = rc;
+                                        }
+                                        double px1080 = Math.Max(14.0, fontPt * ctx.PtTo1080);
+                                        rHtml.Append(string.Format(System.Globalization.CultureInfo.InvariantCulture,
+                                            "<span style=\"font-size:{0:0.0}px;color:{1};{2}{3}\">{4}</span>",
+                                            px1080, colorHex, bold ? "font-weight:bold;" : "", italic ? "font-style:italic;" : "", EscapeXmlText(txt)));
+                                    }
+                                }
+                                pHtml.Append("<div style=\"width:100%;text-align:center;line-height:1.18;\">")
+                                     .Append(rHtml.Length > 0 ? rHtml.ToString() : "&nbsp;")
+                                     .Append("</div>");
+                            }
+                        }
+                    }
+                    if (!hasText && string.IsNullOrEmpty(fillCss)) continue;
+
+                    XmlNode cNvPr = child.SelectSingleNode(".//p:cNvPr", nsm);
+                    string spid = (cNvPr != null && cNvPr.Attributes["id"] != null) ? cNvPr.Attributes["id"].Value : "";
+                    RichAnimSpec anim;
+                    animMap.TryGetValue(spid, out anim);
+                    System.Globalization.CultureInfo ci = System.Globalization.CultureInfo.InvariantCulture;
+                    string cls = "rich-el rich-sp" + (anim != null ? (" " + anim.ClassName) : "");
+                    string animCss = anim != null ? string.Format(ci, "--icm-delay:{0}ms;--icm-dur:{1}ms;--icm-dx:{2:0.00}%;--icm-dy:{3:0.00}%;", anim.DelayMs, anim.DurMs, anim.DxPct, anim.DyPct) : "";
+                    string shCss = (hasText && string.IsNullOrEmpty(fillCss)) ? "text-shadow:0 3px 10px rgba(0,0,0,0.85),0 0 4px rgba(0,0,0,0.9);" : "";
+                    layersHtml.Append(string.Format(ci,
+                        "<div class=\"{0}\" data-spid=\"{1}\" style=\"position:absolute;left:{2:0.00}%;top:{3:0.00}%;width:{4:0.00}%;height:{5:0.00}%;{6}{7}display:flex;flex-direction:column;justify-content:center;padding:6px 12px;box-sizing:border-box;overflow:visible;{8}\">{9}</div>",
+                        cls, EscapeXmlText(spid), (x / ctx.Sw) * 100.0, (y / ctx.Sh) * 100.0, (cx / ctx.Sw) * 100.0, (cy / ctx.Sh) * 100.0, fillCss, shCss, animCss, pHtml.ToString()));
+                }
+            }
+        }
+
+        private static ParsedSlideData ParseRichSlideXml(RichThemeContext ctx, string slidePath, byte[] xmlBytes)
+        {
+            XmlDocument doc = new XmlDocument();
+            using (MemoryStream ms = new MemoryStream(xmlBytes)) doc.Load(ms);
+            XmlNamespaceManager nsm = new XmlNamespaceManager(doc.NameTable);
+            nsm.AddNamespace("p", NsP); nsm.AddNamespace("a", NsA); nsm.AddNamespace("r", NsR);
+
+            Dictionary<string, string> slideRels = ReadRelsTargets(ctx, slidePath);
+            string bgCss = ParseFillCss(ctx, doc.SelectSingleNode("//p:cSld/p:bg/p:bgPr", nsm), slidePath, nsm);
+            if (string.IsNullOrEmpty(bgCss))
+            {
+                foreach (KeyValuePair<string, string> kv in slideRels)
+                {
+                    if (kv.Value.IndexOf("slideLayouts/slideLayout", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        ZipArchiveEntry le;
+                        if (ctx.EntryMap.TryGetValue(kv.Value, out le))
+                        {
+                            XmlDocument lDoc = new XmlDocument();
+                            using (MemoryStream lms = new MemoryStream(ReadEntryBytes(le))) lDoc.Load(lms);
+                            bgCss = ParseFillCss(ctx, lDoc.SelectSingleNode("//p:cSld/p:bg/p:bgPr", nsm), kv.Value, nsm);
+                        }
+                        break;
+                    }
+                }
+            }
+            if (string.IsNullOrEmpty(bgCss)) bgCss = "background:#000000;";
+
+            Dictionary<string, RichAnimSpec> animMap = ExtractRichTimingMap(doc, nsm);
+            StringBuilder layersHtml = new StringBuilder();
+            List<string> metaLines = new List<string>();
+            string foundTitle = null;
+            XmlNode spTree = doc.SelectSingleNode("//p:cSld/p:spTree", nsm);
+            CollectRichLayers(ctx, spTree, slidePath, slideRels, animMap, nsm, 0.0, 0.0, 1.0, 1.0, layersHtml, metaLines, ref foundTitle);
+
+            List<string> escMeta = new List<string>(metaLines.Count);
+            foreach (string ml in metaLines) escMeta.Add(EscapeXmlText(ml));
+            string metaDiv = "<div class=\"rich-lyrics-meta\" style=\"display:none\">" + string.Join("<br>", escMeta.ToArray()) + "</div>";
+            string canvasHtml = "<div class=\"rich-slide-canvas\" style=\"position:relative;width:1920px;height:1080px;overflow:hidden;" + bgCss + "\">" + layersHtml.ToString() + metaDiv + "</div>";
+            return new ParsedSlideData
+            {
+                TitleFound = foundTitle,
+                Role = "rich",
+                Label = "CIA Animado",
+                RawText = string.Join("\n", metaLines.ToArray()),
+                Html = canvasHtml,
+                Annotations = new List<Dictionary<string, object>>()
+            };
+        }
+
+        private static List<StartSlideInfo> ReadIndexHyperlinks(ZipArchive zip, Dictionary<int, ZipArchiveEntry> slideEntries, int maxIndexSlide, int minTargetSlide)
+        {
+            Dictionary<int, StartSlideInfo> byTarget = new Dictionary<int, StartSlideInfo>();
+            for (int sn = 1; sn <= maxIndexSlide; sn++)
+            {
+                ZipArchiveEntry sEntry;
+                if (!slideEntries.TryGetValue(sn, out sEntry)) continue;
+                string relName = "ppt/slides/_rels/slide" + sn + ".xml.rels";
+                ZipArchiveEntry relEntry = null;
+                foreach (ZipArchiveEntry e in zip.Entries)
+                {
+                    if (e.FullName.Replace('\\', '/').Equals(relName, StringComparison.OrdinalIgnoreCase))
+                    { relEntry = e; break; }
+                }
+                if (relEntry == null) continue;
+
+                Dictionary<string, string> relMap = new Dictionary<string, string>();
+                XmlDocument rDoc = new XmlDocument();
+                using (MemoryStream rms = new MemoryStream(ReadEntryBytes(relEntry))) rDoc.Load(rms);
+                if (rDoc.DocumentElement != null)
+                {
+                    foreach (XmlNode rn in rDoc.DocumentElement.ChildNodes)
+                    {
+                        if (rn.Attributes != null && rn.Attributes["Id"] != null && rn.Attributes["Target"] != null)
+                            relMap[rn.Attributes["Id"].Value] = rn.Attributes["Target"].Value;
+                    }
+                }
+
+                XmlDocument sDoc = new XmlDocument();
+                using (MemoryStream sms = new MemoryStream(ReadEntryBytes(sEntry))) sDoc.Load(sms);
+                XmlNamespaceManager nsm = new XmlNamespaceManager(sDoc.NameTable);
+                nsm.AddNamespace("p", NsP); nsm.AddNamespace("a", NsA); nsm.AddNamespace("r", NsR);
+
+                XmlNodeList pNodes = sDoc.SelectNodes("//a:p", nsm);
+                if (pNodes == null) continue;
+                foreach (XmlNode p in pNodes)
+                {
+                    int targetNum = 0;
+                    XmlNodeList hlNodes = p.SelectNodes(".//a:hlinkClick", nsm);
+                    if (hlNodes != null)
+                    {
+                        foreach (XmlNode hl in hlNodes)
+                        {
+                            if (hl.Attributes == null) continue;
+                            XmlAttribute rIdAttr = hl.Attributes["r:id"] ?? hl.Attributes["id", NsR];
+                            string rid = rIdAttr != null ? rIdAttr.Value : "";
+                            string tgt;
+                            if (!relMap.TryGetValue(rid, out tgt)) continue;
+                            int tn = ExtractSlideNumber(tgt);
+                            if (tn >= minTargetSlide) { targetNum = tn; break; }
+                        }
+                    }
+                    if (targetNum < minTargetSlide || byTarget.ContainsKey(targetNum)) continue;
+                    string fullText = Regex.Replace(p.InnerText ?? "", @"\s+", " ").Trim();
+                    if (string.IsNullOrEmpty(fullText)) continue;
+                    byTarget[targetNum] = new StartSlideInfo
+                    {
+                        SlideNum = targetNum,
+                        NumberStr = fullText,
+                        LinkTitle = fullText
+                    };
+                }
+            }
+            List<StartSlideInfo> res = new List<StartSlideInfo>(byTarget.Values);
+            res.Sort(delegate(StartSlideInfo a, StartSlideInfo b) { return a.SlideNum.CompareTo(b.SlideNum); });
+            return res;
         }
 
         public static Dictionary<string, object> ImportFromBytes(
@@ -2521,22 +3548,37 @@ namespace ProjecaoICMDesktop
             string fileName,
             SystemFileLogger logger)
         {
+            int defStart = (mode == "add_hymn") ? 1 : 2;
+            return ImportFromBytes(db, pptxBytes, mode, targetCollectionId, customTitle, edition, preserveCustom, fileName, defStart, false, logger);
+        }
+
+        public static Dictionary<string, object> ImportFromBytes(
+            SqliteHymnRepository db,
+            byte[] pptxBytes,
+            string mode,
+            long targetCollectionId,
+            string customTitle,
+            string edition,
+            bool preserveCustom,
+            string fileName,
+            int startSlide,
+            bool keepAnimations,
+            SystemFileLogger logger)
+        {
             if (pptxBytes == null || pptxBytes.Length == 0)
                 throw new ArgumentException("Arquivo PPTX vazio.");
+            int contentStartSlide = startSlide >= 1 ? startSlide : ((mode == "add_hymn") ? 1 : 2);
 
             using (MemoryStream ms = new MemoryStream(pptxBytes))
             using (ZipArchive zip = new ZipArchive(ms, ZipArchiveMode.Read))
             {
                 Dictionary<int, ZipArchiveEntry> slideEntries = new Dictionary<int, ZipArchiveEntry>();
                 List<int> slideNums = new List<int>();
-                ZipArchiveEntry slide1Rels = null;
 
                 foreach (ZipArchiveEntry e in zip.Entries)
                 {
                     string fn = e.FullName.Replace('\\', '/');
-                    if (fn.Equals("ppt/slides/_rels/slide1.xml.rels", StringComparison.OrdinalIgnoreCase))
-                        slide1Rels = e;
-                    else if (fn.StartsWith("ppt/slides/slide", StringComparison.OrdinalIgnoreCase) && fn.EndsWith(".xml", StringComparison.OrdinalIgnoreCase))
+                    if (fn.StartsWith("ppt/slides/slide", StringComparison.OrdinalIgnoreCase) && fn.EndsWith(".xml", StringComparison.OrdinalIgnoreCase))
                     {
                         int num = ExtractSlideNumber(fn);
                         if (num > 0) { slideEntries[num] = e; slideNums.Add(num); }
@@ -2545,14 +3587,25 @@ namespace ProjecaoICMDesktop
                 slideNums.Sort();
                 if (slideNums.Count == 0) throw new InvalidOperationException("O arquivo PPTX não contém slides.");
 
+                RichThemeContext richCtx = null;
+                if (keepAnimations)
+                {
+                    richCtx = new RichThemeContext();
+                    InitRichTheme(richCtx, zip);
+                }
+
                 if (mode == "add_hymn")
                 {
                     List<Dictionary<string, object>> slidesPayload = new List<Dictionary<string, object>>();
                     string detectedTitle = null;
                     for (int i = 0; i < slideNums.Count; i++)
                     {
-                        ParsedSlideData ps = ParseSlideXml(ReadEntryBytes(slideEntries[slideNums[i]]));
-                        if (i == 0 && slideNums.Count > 1 && !string.IsNullOrEmpty(ps.RawText))
+                        int sn = slideNums[i];
+                        if (sn < contentStartSlide) continue;
+                        string sPath = "ppt/slides/slide" + sn + ".xml";
+                        byte[] sBytes = ReadEntryBytes(slideEntries[sn]);
+                        ParsedSlideData ps = keepAnimations ? ParseRichSlideXml(richCtx, sPath, sBytes) : ParseSlideXml(sBytes);
+                        if (i == 0 && contentStartSlide == 1 && slideNums.Count > 1 && !string.IsNullOrEmpty(ps.RawText))
                         {
                             string[] tokLines = ps.RawText.Split('\n');
                             int numOnly = 0;
@@ -2561,17 +3614,18 @@ namespace ProjecaoICMDesktop
                         }
                         if (string.IsNullOrEmpty(detectedTitle) && !string.IsNullOrEmpty(ps.TitleFound))
                             detectedTitle = ps.TitleFound;
-                        if (!string.IsNullOrEmpty((ps.RawText ?? "").Trim()))
+                        bool hasVisual = keepAnimations && (ps.Html ?? "").IndexOf("<img ", StringComparison.OrdinalIgnoreCase) >= 0;
+                        if (!string.IsNullOrEmpty((ps.RawText ?? "").Trim()) || hasVisual)
                         {
                             slidesPayload.Add(new Dictionary<string, object>
                             {
                                 { "role", ps.Role }, { "label", ps.Label },
-                                { "rawText", ps.RawText }, { "renderedHtml", ps.Html },
+                                { "rawText", ps.RawText ?? "" }, { "renderedHtml", ps.Html },
                                 { "annotations", ps.Annotations }
                             });
                         }
                     }
-                    if (slidesPayload.Count == 0) throw new InvalidOperationException("Nenhum slide com letra encontrado no arquivo PPTX.");
+                    if (slidesPayload.Count == 0) throw new InvalidOperationException("Nenhum slide válido encontrado a partir do slide " + contentStartSlide + ".");
 
                     string title = !string.IsNullOrEmpty(customTitle) ? customTitle.Trim() : (!string.IsNullOrEmpty(detectedTitle) ? detectedTitle : Path.GetFileNameWithoutExtension(fileName ?? "Novo Louvor"));
                     string numStr = "";
@@ -2583,56 +3637,22 @@ namespace ProjecaoICMDesktop
                         { "collectionId", targetCollectionId },
                         { "number", numStr },
                         { "title", title },
-                        { "source", "pptx-import" },
+                        { "source", keepAnimations ? "pptx-import-rich" : "pptx-import" },
                         { "slides", slidesPayload.ToArray() }
                     });
-                    if (logger != null) logger.Info("PPTX", "Novo louvor importado via PPTX separado", title);
+                    if (richCtx != null && richCtx.Assets.Count > 0 && saved != null && saved.ContainsKey("id"))
+                        db.SaveMediaAssetsForHymn(Convert.ToInt64(saved["id"]), richCtx.Assets);
+                    if (logger != null) logger.Info("PPTX", "Novo louvor importado via PPTX separado", title + " (startSlide=" + contentStartSlide + ", anim=" + keepAnimations + ")");
                     return new Dictionary<string, object>
                     {
                         { "ok", true }, { "mode", "add_hymn" }, { "importedCount", 1 }, { "updatedCount", 0 }, { "skippedCustom", 0 }, { "hymn", saved }
                     };
                 }
 
-                // Modo update_primary: Lê hiperlinks do Slide 1 para mapear cada louvor
-                List<StartSlideInfo> starts = new List<StartSlideInfo>();
-                if (slide1Rels != null && slideEntries.ContainsKey(1))
-                {
-                    Dictionary<string, string> relMap = new Dictionary<string, string>();
-                    XmlDocument rDoc = new XmlDocument();
-                    using (MemoryStream rms = new MemoryStream(ReadEntryBytes(slide1Rels))) rDoc.Load(rms);
-                    if (rDoc.DocumentElement != null)
-                    {
-                        foreach (XmlNode rn in rDoc.DocumentElement.ChildNodes)
-                        {
-                            if (rn.Attributes != null && rn.Attributes["Id"] != null && rn.Attributes["Target"] != null)
-                                relMap[rn.Attributes["Id"].Value] = rn.Attributes["Target"].Value;
-                        }
-                    }
-
-                    XmlDocument s1Doc = new XmlDocument();
-                    using (MemoryStream sms = new MemoryStream(ReadEntryBytes(slideEntries[1]))) s1Doc.Load(sms);
-                    XmlNamespaceManager nsm = new XmlNamespaceManager(s1Doc.NameTable);
-                    nsm.AddNamespace("p", NsP); nsm.AddNamespace("a", NsA); nsm.AddNamespace("r", NsR);
-                    XmlNodeList rNodes = s1Doc.SelectNodes("//a:p/a:r", nsm);
-                    if (rNodes != null)
-                    {
-                        foreach (XmlNode rn in rNodes)
-                        {
-                            XmlNode hl = rn.SelectSingleNode(".//a:hlinkClick", nsm);
-                            if (hl == null || hl.Attributes == null) continue;
-                            XmlAttribute rIdAttr = hl.Attributes["r:id"] ?? hl.Attributes["id", NsR];
-                            string rid = rIdAttr != null ? rIdAttr.Value : "";
-                            string tgt;
-                            if (!relMap.TryGetValue(rid, out tgt)) continue;
-                            int targetSlideNum = ExtractSlideNumber(tgt);
-                            string txt = (rn.InnerText ?? "").Trim();
-                            if (targetSlideNum > 0 && !string.IsNullOrEmpty(txt))
-                                starts.Add(new StartSlideInfo { SlideNum = targetSlideNum, NumberStr = txt });
-                        }
-                    }
-                }
-                starts.Sort(delegate(StartSlideInfo a, StartSlideInfo b) { return a.SlideNum.CompareTo(b.SlideNum); });
-
+                // Modo compilação (update_primary ou add_compilation):
+                // Se contentStartSlide > 1, lê hiperlinks de índice nos slides 1..(contentStartSlide - 1)
+                int maxIdxSlide = Math.Max(1, contentStartSlide - 1);
+                List<StartSlideInfo> starts = ReadIndexHyperlinks(zip, slideEntries, maxIdxSlide, contentStartSlide);
                 List<Dictionary<string, object>> hymnsToImport = new List<Dictionary<string, object>>();
                 int lastSlideNum = slideNums[slideNums.Count - 1];
 
@@ -2648,34 +3668,54 @@ namespace ProjecaoICMDesktop
                         {
                             ZipArchiveEntry se;
                             if (!slideEntries.TryGetValue(sn, out se)) continue;
-                            ParsedSlideData ps = ParseSlideXml(ReadEntryBytes(se));
+                            string sPath = "ppt/slides/slide" + sn + ".xml";
+                            byte[] sBytes = ReadEntryBytes(se);
+                            ParsedSlideData ps = keepAnimations ? ParseRichSlideXml(richCtx, sPath, sBytes) : ParseSlideXml(sBytes);
                             if (string.IsNullOrEmpty(foundTitle) && !string.IsNullOrEmpty(ps.TitleFound))
                                 foundTitle = ps.TitleFound;
-                            if (!string.IsNullOrEmpty((ps.RawText ?? "").Trim()))
+                            bool hasVisual = keepAnimations && (ps.Html ?? "").IndexOf("<img ", StringComparison.OrdinalIgnoreCase) >= 0;
+                            if (!string.IsNullOrEmpty((ps.RawText ?? "").Trim()) || hasVisual)
                             {
                                 hSlides.Add(new Dictionary<string, object>
                                 {
                                     { "role", ps.Role }, { "label", ps.Label },
-                                    { "rawText", ps.RawText }, { "renderedHtml", ps.Html },
+                                    { "rawText", ps.RawText ?? "" }, { "renderedHtml", ps.Html },
                                     { "annotations", ps.Annotations }
                                 });
                             }
                         }
-                        string numClean = starts[idx].NumberStr.Trim();
-                        string titleClean = "Louvor " + numClean;
+                        if (hSlides.Count == 0) continue;
+
+                        string rawIdxLbl = (starts[idx].LinkTitle ?? starts[idx].NumberStr ?? "").Trim();
+                        // Limpa pontos e número final de entradas tipo "A igreja que ora.......146"
+                        Match mTrail = Regex.Match(rawIdxLbl, @"^(.+?)\.{2,}\s*0*(\d{1,4})\s*$");
+                        bool hasExplicitNum = Regex.IsMatch(rawIdxLbl, @"^\d{1,4}$") || mTrail.Success;
+                        string numClean = hasExplicitNum ? (mTrail.Success ? mTrail.Groups[2].Value : rawIdxLbl) : "";
+                        string titleClean;
                         if (!string.IsNullOrEmpty(foundTitle))
                         {
                             Match m = TitleNumRegex.Match(foundTitle);
-                            titleClean = m.Success ? (numClean + " - " + m.Groups[2].Value.Trim()) : foundTitle;
+                            titleClean = (m.Success && hasExplicitNum) ? (numClean + " - " + m.Groups[2].Value.Trim()) : foundTitle;
                         }
-                        else if (hSlides.Count > 0)
+                        else if (mTrail.Success)
+                        {
+                            titleClean = numClean + " - " + mTrail.Groups[1].Value.Trim();
+                        }
+                        else if (!Regex.IsMatch(rawIdxLbl, @"^\d{1,4}$"))
+                        {
+                            titleClean = rawIdxLbl;
+                        }
+                        else
                         {
                             string fl = Convert.ToString(hSlides[0]["rawText"]).Split('\n')[0].Trim();
-                            titleClean = numClean + " - " + fl;
+                            titleClean = numClean + " - " + (string.IsNullOrEmpty(fl) ? ("Louvor " + numClean) : fl);
                         }
+
+                        string uidKey = !string.IsNullOrEmpty(numClean) ? numClean : (idx + 1).ToString();
+                        string uidPrefix = (mode == "add_compilation") ? ("user-pptx:" + Guid.NewGuid().ToString("N").Substring(0, 8) + ":" + uidKey) : ("coletanea-2027:" + uidKey);
                         hymnsToImport.Add(new Dictionary<string, object>
                         {
-                            { "uid", "coletanea-2027:" + numClean },
+                            { "uid", uidPrefix },
                             { "number", numClean },
                             { "title", titleClean },
                             { "slides", hSlides }
@@ -2684,11 +3724,15 @@ namespace ProjecaoICMDesktop
                 }
                 else
                 {
-                    // Fallback: divide pelos cabeçalhos numerados encontrados ao longo dos slides
+                    // Fallback: varre slides >= contentStartSlide dividindo pelos cabeçalhos numerados
                     Dictionary<string, object> curHymn = null;
                     for (int i = 0; i < slideNums.Count; i++)
                     {
-                        ParsedSlideData ps = ParseSlideXml(ReadEntryBytes(slideEntries[slideNums[i]]));
+                        int sn = slideNums[i];
+                        if (sn < contentStartSlide) continue;
+                        string sPath = "ppt/slides/slide" + sn + ".xml";
+                        byte[] sBytes = ReadEntryBytes(slideEntries[sn]);
+                        ParsedSlideData ps = keepAnimations ? ParseRichSlideXml(richCtx, sPath, sBytes) : ParseSlideXml(sBytes);
                         if (!string.IsNullOrEmpty(ps.TitleFound) || curHymn == null)
                         {
                             if (curHymn != null && ((List<Dictionary<string, object>>)curHymn["slides"]).Count > 0)
@@ -2697,20 +3741,22 @@ namespace ProjecaoICMDesktop
                             Match m = TitleNumRegex.Match(rawT);
                             string nStr = m.Success ? m.Groups[1].Value : (hymnsToImport.Count + 1).ToString();
                             string tClean = m.Success ? (nStr + " - " + m.Groups[2].Value.Trim()) : rawT;
+                            string uidPrefix = (mode == "add_compilation") ? ("user-pptx:" + Guid.NewGuid().ToString("N").Substring(0, 8) + ":" + nStr) : ("coletanea-2027:" + nStr);
                             curHymn = new Dictionary<string, object>
                             {
-                                { "uid", "coletanea-2027:" + nStr },
+                                { "uid", uidPrefix },
                                 { "number", nStr },
                                 { "title", tClean },
                                 { "slides", new List<Dictionary<string, object>>() }
                             };
                         }
-                        if (!string.IsNullOrEmpty((ps.RawText ?? "").Trim()))
+                        bool hasVisual = keepAnimations && (ps.Html ?? "").IndexOf("<img ", StringComparison.OrdinalIgnoreCase) >= 0;
+                        if (!string.IsNullOrEmpty((ps.RawText ?? "").Trim()) || hasVisual)
                         {
                             ((List<Dictionary<string, object>>)curHymn["slides"]).Add(new Dictionary<string, object>
                             {
                                 { "role", ps.Role }, { "label", ps.Label },
-                                { "rawText", ps.RawText }, { "renderedHtml", ps.Html },
+                                { "rawText", ps.RawText ?? "" }, { "renderedHtml", ps.Html },
                                 { "annotations", ps.Annotations }
                             });
                         }
@@ -2720,10 +3766,38 @@ namespace ProjecaoICMDesktop
                 }
 
                 if (hymnsToImport.Count == 0)
-                    throw new InvalidOperationException("Nenhum louvor reconhecido dentro do arquivo PPTX.");
+                    throw new InvalidOperationException("Nenhum louvor reconhecido a partir do slide " + contentStartSlide + ".");
+
+                if (mode == "add_compilation")
+                {
+                    int impCnt = 0;
+                    foreach (Dictionary<string, object> hItem in hymnsToImport)
+                    {
+                        Dictionary<string, object> savedItem = db.SaveHymn(new Dictionary<string, object>
+                        {
+                            { "collectionId", targetCollectionId },
+                            { "uid", hItem["uid"] },
+                            { "number", hItem["number"] },
+                            { "title", hItem["title"] },
+                            { "source", keepAnimations ? "pptx-compilation-rich" : "pptx-compilation" },
+                            { "slides", ((List<Dictionary<string, object>>)hItem["slides"]).ToArray() }
+                        });
+                        if (richCtx != null && richCtx.Assets.Count > 0 && savedItem != null && savedItem.ContainsKey("id"))
+                            db.SaveMediaAssetsForHymn(Convert.ToInt64(savedItem["id"]), richCtx.Assets);
+                        impCnt++;
+                    }
+                    if (logger != null) logger.Info("PPTX", "Compilação importada para usuário", string.Format("total={0}, startSlide={1}, anim={2}", impCnt, contentStartSlide, keepAnimations));
+                    return new Dictionary<string, object>
+                    {
+                        { "ok", true }, { "mode", "add_compilation" }, { "collectionId", targetCollectionId },
+                        { "importedCount", impCnt }, { "updatedCount", 0 }, { "skippedCustom", 0 }
+                    };
+                }
 
                 Dictionary<string, object> impRes = db.ImportOfficialHymnsList(hymnsToImport, edition, preserveCustom);
-                if (logger != null) logger.Info("PPTX", "Coletânea principal atualizada via PPTX", string.Format("total={0}, novos={1}, atualizados={2}", hymnsToImport.Count, impRes["importedCount"], impRes["updatedCount"]));
+                if (richCtx != null && richCtx.Assets.Count > 0)
+                    db.SaveMediaAssetsForHymn(0, richCtx.Assets);
+                if (logger != null) logger.Info("PPTX", "Coletânea principal atualizada via PPTX", string.Format("total={0}, novos={1}, atualizados={2}, startSlide={3}, anim={4}", hymnsToImport.Count, impRes["importedCount"], impRes["updatedCount"], contentStartSlide, keepAnimations));
                 return impRes;
             }
         }
@@ -3345,8 +4419,9 @@ namespace ProjecaoICMDesktop
                     string rawJson = req.BodyBytes != null && req.BodyBytes.Length > 0 ? Encoding.UTF8.GetString(req.BodyBytes) : "{}";
                     Dictionary<string, object> body = js.Deserialize<Dictionary<string, object>>(rawJson) ?? new Dictionary<string, object>();
                     long hid = body.ContainsKey("id") && body["id"] != null ? Convert.ToInt64(body["id"]) : 0;
-                    bool ok = _hymnDb.DeleteHymn(hid);
-                    SendJson(stream, ok ? 200 : 404, new Dictionary<string, object> { { "ok", ok } });
+                    string huid = body.ContainsKey("uid") && body["uid"] != null ? Convert.ToString(body["uid"]) : "";
+                    bool deleted = _hymnDb.DeleteHymn(hid, huid);
+                    SendJson(stream, 200, new Dictionary<string, object> { { "ok", true }, { "deleted", deleted } });
                 }
                 catch (Exception ex)
                 {
@@ -3371,6 +4446,63 @@ namespace ProjecaoICMDesktop
                     string ed = body.ContainsKey("edition") ? Convert.ToString(body["edition"]) : "user";
                     Dictionary<string, object> created = _hymnDb.CreateCollection(nm, ed);
                     SendJson(stream, 200, new Dictionary<string, object> { { "ok", true }, { "collection", created } });
+                }
+                catch (Exception ex)
+                {
+                    SendJson(stream, 500, new Dictionary<string, object> { { "ok", false }, { "error", ex.Message } });
+                }
+                return;
+            }
+
+            if (pathName == "/api/db/collection/delete" && req.Method == "POST")
+            {
+                if (!isLocalHost)
+                {
+                    SendJson(stream, 403, new Dictionary<string, object> { { "ok", false }, { "error", "Apenas o operador local pode excluir pastas." } });
+                    return;
+                }
+                try
+                {
+                    JavaScriptSerializer js = CreateSerializer();
+                    string rawJson = req.BodyBytes != null && req.BodyBytes.Length > 0 ? Encoding.UTF8.GetString(req.BodyBytes) : "{}";
+                    Dictionary<string, object> body = js.Deserialize<Dictionary<string, object>>(rawJson) ?? new Dictionary<string, object>();
+                    long cid = 0;
+                    if (body.ContainsKey("id") && body["id"] != null) cid = Convert.ToInt64(body["id"]);
+                    else if (body.ContainsKey("collectionId") && body["collectionId"] != null) cid = Convert.ToInt64(body["collectionId"]);
+                    if (cid <= 0)
+                    {
+                        SendJson(stream, 400, new Dictionary<string, object> { { "ok", false }, { "error", "ID de pasta inválido." } });
+                        return;
+                    }
+                    bool deleted = _hymnDb.DeleteCollection(cid);
+                    SendJson(stream, 200, new Dictionary<string, object> { { "ok", true }, { "deleted", deleted }, { "id", cid } });
+                }
+                catch (Exception ex)
+                {
+                    if (_logger != null) _logger.Error("DB", "Erro ao excluir pasta no SQLite", ex.Message);
+                    SendJson(stream, 500, new Dictionary<string, object> { { "ok", false }, { "error", ex.Message } });
+                }
+                return;
+            }
+
+            if (pathName == "/api/db/collection/rename" && req.Method == "POST")
+            {
+                if (!isLocalHost)
+                {
+                    SendJson(stream, 403, new Dictionary<string, object> { { "ok", false }, { "error", "Apenas o operador local pode renomear pastas." } });
+                    return;
+                }
+                try
+                {
+                    JavaScriptSerializer js = CreateSerializer();
+                    string rawJson = req.BodyBytes != null && req.BodyBytes.Length > 0 ? Encoding.UTF8.GetString(req.BodyBytes) : "{}";
+                    Dictionary<string, object> body = js.Deserialize<Dictionary<string, object>>(rawJson) ?? new Dictionary<string, object>();
+                    long cid = 0;
+                    if (body.ContainsKey("id") && body["id"] != null) cid = Convert.ToInt64(body["id"]);
+                    else if (body.ContainsKey("collectionId") && body["collectionId"] != null) cid = Convert.ToInt64(body["collectionId"]);
+                    string nm = body.ContainsKey("name") ? Convert.ToString(body["name"]) : "";
+                    Dictionary<string, object> renamed = _hymnDb.RenameCollection(cid, nm);
+                    SendJson(stream, 200, new Dictionary<string, object> { { "ok", true }, { "collection", renamed } });
                 }
                 catch (Exception ex)
                 {
@@ -3413,21 +4545,52 @@ namespace ProjecaoICMDesktop
                 }
                 try
                 {
-                    JavaScriptSerializer js = CreateSerializer();
-                    string rawJson = req.BodyBytes != null && req.BodyBytes.Length > 0 ? Encoding.UTF8.GetString(req.BodyBytes) : "{}";
-                    Dictionary<string, object> body = js.Deserialize<Dictionary<string, object>>(rawJson) ?? new Dictionary<string, object>();
-                    string mode = body.ContainsKey("mode") ? Convert.ToString(body["mode"]) : "update_primary";
-                    string b64 = body.ContainsKey("base64Data") ? Convert.ToString(body["base64Data"]) : "";
-                    int comma = b64.IndexOf(',');
-                    if (comma >= 0 && comma < 128) b64 = b64.Substring(comma + 1);
-                    byte[] pptxBytes = Convert.FromBase64String(b64);
-                    long colId = body.ContainsKey("collectionId") && body["collectionId"] != null ? Convert.ToInt64(body["collectionId"]) : 0;
-                    string customTitle = body.ContainsKey("customTitle") ? Convert.ToString(body["customTitle"]) : "";
-                    string edition = body.ContainsKey("edition") ? Convert.ToString(body["edition"]) : "2027";
-                    string fileName = body.ContainsKey("fileName") ? Convert.ToString(body["fileName"]) : "louvor.pptx";
-                    bool preserveCustom = !(body.ContainsKey("preserveCustom") && body["preserveCustom"] is bool && !((bool)body["preserveCustom"]));
+                    string mode = "update_primary";
+                    byte[] pptxBytes = null;
+                    long colId = 0;
+                    string customTitle = "";
+                    string edition = "2027";
+                    string fileName = "louvor.pptx";
+                    bool preserveCustom = true;
+                    int startSlide = 0;
+                    bool keepAnimations = false;
 
-                    Dictionary<string, object> impRes = PptxImporter.ImportFromBytes(_hymnDb, pptxBytes, mode, colId, customTitle, edition, preserveCustom, fileName, _logger);
+                    string cTypeHdr;
+                    bool isBinary = req.Headers.TryGetValue("content-type", out cTypeHdr) && cTypeHdr.IndexOf("application/octet-stream", StringComparison.OrdinalIgnoreCase) >= 0;
+                    if (isBinary)
+                    {
+                        pptxBytes = req.BodyBytes ?? new byte[0];
+                        string qv;
+                        if (req.Query.TryGetValue("mode", out qv) && !string.IsNullOrEmpty(qv)) mode = qv;
+                        if (req.Query.TryGetValue("collectionId", out qv)) long.TryParse(qv, out colId);
+                        if (req.Query.TryGetValue("customTitle", out qv)) customTitle = qv ?? "";
+                        if (req.Query.TryGetValue("edition", out qv) && !string.IsNullOrEmpty(qv)) edition = qv;
+                        if (req.Query.TryGetValue("fileName", out qv) && !string.IsNullOrEmpty(qv)) fileName = qv;
+                        if (req.Query.TryGetValue("preserveCustom", out qv)) preserveCustom = !string.Equals(qv, "false", StringComparison.OrdinalIgnoreCase);
+                        if (req.Query.TryGetValue("startSlide", out qv)) int.TryParse(qv, out startSlide);
+                        if (req.Query.TryGetValue("keepAnimations", out qv)) keepAnimations = string.Equals(qv, "true", StringComparison.OrdinalIgnoreCase) || qv == "1";
+                    }
+                    else
+                    {
+                        JavaScriptSerializer js = CreateSerializer();
+                        js.MaxJsonLength = 192 * 1024 * 1024;
+                        string rawJson = req.BodyBytes != null && req.BodyBytes.Length > 0 ? Encoding.UTF8.GetString(req.BodyBytes) : "{}";
+                        Dictionary<string, object> body = js.Deserialize<Dictionary<string, object>>(rawJson) ?? new Dictionary<string, object>();
+                        mode = body.ContainsKey("mode") ? Convert.ToString(body["mode"]) : "update_primary";
+                        string b64 = body.ContainsKey("base64Data") ? Convert.ToString(body["base64Data"]) : "";
+                        int comma = b64.IndexOf(',');
+                        if (comma >= 0 && comma < 128) b64 = b64.Substring(comma + 1);
+                        pptxBytes = Convert.FromBase64String(b64);
+                        colId = body.ContainsKey("collectionId") && body["collectionId"] != null ? Convert.ToInt64(body["collectionId"]) : 0;
+                        customTitle = body.ContainsKey("customTitle") ? Convert.ToString(body["customTitle"]) : "";
+                        edition = body.ContainsKey("edition") ? Convert.ToString(body["edition"]) : "2027";
+                        fileName = body.ContainsKey("fileName") ? Convert.ToString(body["fileName"]) : "louvor.pptx";
+                        preserveCustom = !(body.ContainsKey("preserveCustom") && body["preserveCustom"] is bool && !((bool)body["preserveCustom"]));
+                        if (body.ContainsKey("startSlide") && body["startSlide"] != null) startSlide = Convert.ToInt32(body["startSlide"]);
+                        if (body.ContainsKey("keepAnimations") && body["keepAnimations"] is bool) keepAnimations = (bool)body["keepAnimations"];
+                    }
+
+                    Dictionary<string, object> impRes = PptxImporter.ImportFromBytes(_hymnDb, pptxBytes, mode, colId, customTitle, edition, preserveCustom, fileName, startSlide, keepAnimations, _logger);
                     SendJson(stream, 200, impRes);
                 }
                 catch (Exception ex)
@@ -4098,7 +5261,10 @@ namespace ProjecaoICMDesktop
                 {
                     int.TryParse(clStr, out contentLength);
                 }
-                if (contentLength > 32 * 1024 * 1024) contentLength = 32 * 1024 * 1024;
+                int maxBodyBytes = req.PathName.Equals("/api/db/import-pptx", StringComparison.OrdinalIgnoreCase)
+                    ? (192 * 1024 * 1024)
+                    : (32 * 1024 * 1024);
+                if (contentLength > maxBodyBytes) contentLength = maxBodyBytes;
 
                 if (contentLength > 0)
                 {
@@ -5360,6 +6526,15 @@ namespace ProjecaoICMDesktop
         // =====================================================================
         // Suíte de auto-verificação em processo (EXE --self-test)
         // =====================================================================
+        private static Dictionary<string, object> ParseMockHttpJson(string rawHttpResp)
+        {
+            int idx = (rawHttpResp ?? "").IndexOf("\r\n\r\n", StringComparison.Ordinal);
+            string jsonBody = idx >= 0 ? rawHttpResp.Substring(idx + 4) : (rawHttpResp ?? "{}");
+            JavaScriptSerializer js = new JavaScriptSerializer();
+            js.MaxJsonLength = 32 * 1024 * 1024;
+            return js.Deserialize<Dictionary<string, object>>(jsonBody) ?? new Dictionary<string, object>();
+        }
+
         private static string DispatchMockHttp(ProjectionHttpServer srv, string method, string url, string remoteIp, Dictionary<string, string> headers, string body, bool isSse)
         {
             StringBuilder sb = new StringBuilder();
@@ -5704,6 +6879,67 @@ namespace ProjecaoICMDesktop
                         string pptxJson = "{\"mode\":\"add_hymn\",\"collectionId\":1,\"fileName\":\"teste.pptx\",\"base64Data\":\"" + Convert.ToBase64String(samplePptx) + "\"}";
                         string rPptx = DispatchMockHttp(dbSrv, "POST", "/api/db/import-pptx", "127.0.0.1", null, pptxJson, false);
                         AssertTrue(rPptx.StartsWith("HTTP/1.1 200") && rPptx.Contains("\"importedCount\":1") && rPptx.Contains("999 - TESTE PPTX") && rPptx.Contains("chave-bis"), "POST /api/db/import-pptx falhou");
+
+                        // Testa importação PPTX com startSlide=3 + keepAnimations=true + imagem embutida (add_compilation)
+                        byte[] richPptx;
+                        byte[] tinyPng = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=");
+                        using (MemoryStream rms = new MemoryStream())
+                        {
+                            using (ZipArchive rzip = new ZipArchive(rms, ZipArchiveMode.Create, true))
+                            {
+                                string nsP = "http://schemas.openxmlformats.org/presentationml/2006/main";
+                                string nsA = "http://schemas.openxmlformats.org/drawingml/2006/main";
+                                string nsR = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+                                string s1 = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><p:sld xmlns:p=\"" + nsP + "\" xmlns:a=\"" + nsA + "\"><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>CAPA IGNORADA</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>";
+                                string s2 = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><p:sld xmlns:p=\"" + nsP + "\" xmlns:a=\"" + nsA + "\" xmlns:r=\"" + nsR + "\"><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>HINO ANIMADO 1</a:t><a:hlinkClick r:id=\"rId1\"/></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>";
+                                string s2Rels = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide\" Target=\"slide3.xml\"/></Relationships>";
+                                string s3 = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><p:sld xmlns:p=\"" + nsP + "\" xmlns:a=\"" + nsA + "\" xmlns:r=\"" + nsR + "\"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id=\"1\" name=\"\"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/><p:pic><p:nvPicPr><p:cNvPr id=\"10\" name=\"Img\"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed=\"rId1\"/></p:blipFill><p:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"12192000\" cy=\"6858000\"/></a:xfrm></p:spPr></p:pic><p:sp><p:nvSpPr><p:cNvPr id=\"11\" name=\"Txt\"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x=\"1000000\" y=\"1000000\"/><a:ext cx=\"6000000\" cy=\"2000000\"/></a:xfrm></p:spPr><p:txBody><a:p><a:r><a:t>DEUS É ALEGRIA</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld><p:timing><p:tnLst><p:par><p:cTn id=\"1\" nodeType=\"clickEffect\"><p:childTnLst><p:set><p:cBhvr><p:cTn id=\"2\" dur=\"1\"/><p:tgtEl><p:spTgt spid=\"11\"/></p:tgtEl></p:cBhvr></p:set></p:childTnLst></p:cTn></p:par></p:tnLst></p:timing></p:sld>";
+                                string s3Rels = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"../media/image1.png\"/></Relationships>";
+
+                                using (StreamWriter sw = new StreamWriter(rzip.CreateEntry("ppt/slides/slide1.xml").Open(), Encoding.UTF8)) sw.Write(s1);
+                                using (StreamWriter sw = new StreamWriter(rzip.CreateEntry("ppt/slides/slide2.xml").Open(), Encoding.UTF8)) sw.Write(s2);
+                                using (StreamWriter sw = new StreamWriter(rzip.CreateEntry("ppt/slides/_rels/slide2.xml.rels").Open(), Encoding.UTF8)) sw.Write(s2Rels);
+                                using (StreamWriter sw = new StreamWriter(rzip.CreateEntry("ppt/slides/slide3.xml").Open(), Encoding.UTF8)) sw.Write(s3);
+                                using (StreamWriter sw = new StreamWriter(rzip.CreateEntry("ppt/slides/_rels/slide3.xml.rels").Open(), Encoding.UTF8)) sw.Write(s3Rels);
+                                using (Stream imgS = rzip.CreateEntry("ppt/media/image1.png").Open()) imgS.Write(tinyPng, 0, tinyPng.Length);
+                            }
+                            richPptx = rms.ToArray();
+                        }
+                        string richJson = "{\"mode\":\"add_compilation\",\"collectionId\":1,\"startSlide\":3,\"keepAnimations\":true,\"fileName\":\"comp.pptx\",\"base64Data\":\"" + Convert.ToBase64String(richPptx) + "\"}";
+                        string rRichComp = DispatchMockHttp(dbSrv, "POST", "/api/db/import-pptx", "127.0.0.1", null, richJson, false);
+                        AssertTrue(rRichComp.StartsWith("HTTP/1.1 200") && rRichComp.Contains("\"importedCount\":1"), "POST /api/db/import-pptx add_compilation com startSlide=3 e keepAnimations=true falhou");
+                        string rCatRich = DispatchMockHttp(dbSrv, "GET", "/api/db/catalog", "127.0.0.1", null, null, false);
+                        AssertTrue(rCatRich.Contains("HINO ANIMADO 1") && !rCatRich.Contains("CAPA IGNORADA"), "Catálogo não deveria conter slide de capa antes do startSlide=3");
+
+                        // Testa CRUD completo de Pasta + Louvor (criar, editar, renomear, excluir louvor e excluir pasta)
+                        string rNewCol = DispatchMockHttp(dbSrv, "POST", "/api/db/collection", "127.0.0.1", null, "{\"name\":\"Pasta CRUD Teste\",\"edition\":\"user\"}", false);
+                        AssertTrue(rNewCol.StartsWith("HTTP/1.1 200") && rNewCol.Contains("Pasta CRUD Teste"), "POST /api/db/collection falhou");
+                        Dictionary<string, object> colRespObj = ParseMockHttpJson(rNewCol);
+                        long crudColId = Convert.ToInt64(((Dictionary<string, object>)colRespObj["collection"])["id"]);
+
+                        string rRenCol = DispatchMockHttp(dbSrv, "POST", "/api/db/collection/rename", "127.0.0.1", null, "{\"id\":" + crudColId + ",\"name\":\"Pasta CRUD Renomeada\"}", false);
+                        AssertTrue(rRenCol.StartsWith("HTTP/1.1 200") && rRenCol.Contains("Pasta CRUD Renomeada"), "POST /api/db/collection/rename falhou");
+
+                        string rCrudAdd = DispatchMockHttp(dbSrv, "POST", "/api/db/hymn", "127.0.0.1", null, "{\"collectionId\":" + crudColId + ",\"title\":\"Hino CRUD Original\",\"slides\":[{\"role\":\"verse\",\"rawText\":\"VERSO 1\",\"renderedHtml\":\"VERSO 1\",\"annotations\":[]}]}", false);
+                        AssertTrue(rCrudAdd.StartsWith("HTTP/1.1 200") && rCrudAdd.Contains("Hino CRUD Original"), "Criar hino na pasta CRUD falhou");
+                        Dictionary<string, object> hymnRespObj = ParseMockHttpJson(rCrudAdd);
+                        long crudHymnId = Convert.ToInt64(((Dictionary<string, object>)hymnRespObj["hymn"])["id"]);
+
+                        string rCrudEdit = DispatchMockHttp(dbSrv, "POST", "/api/db/hymn", "127.0.0.1", null, "{\"id\":" + crudHymnId + ",\"collectionId\":" + crudColId + ",\"title\":\"Hino CRUD Editado\",\"slides\":[{\"role\":\"verse\",\"rawText\":\"VERSO EDITADO\",\"renderedHtml\":\"VERSO EDITADO\",\"annotations\":[]}]}", false);
+                        AssertTrue(rCrudEdit.StartsWith("HTTP/1.1 200") && rCrudEdit.Contains("Hino CRUD Editado") && rCrudEdit.Contains("VERSO EDITADO"), "Editar hino na pasta CRUD falhou");
+
+                        string rCrudDelH = DispatchMockHttp(dbSrv, "POST", "/api/db/hymn/delete", "127.0.0.1", null, "{\"id\":" + crudHymnId + "}", false);
+                        AssertTrue(rCrudDelH.StartsWith("HTTP/1.1 200") && rCrudDelH.Contains("\"deleted\":true"), "POST /api/db/hymn/delete falhou");
+                        string rCrudGetGone = DispatchMockHttp(dbSrv, "GET", "/api/db/hymn?id=" + crudHymnId, "127.0.0.1", null, null, false);
+                        AssertTrue(rCrudGetGone.StartsWith("HTTP/1.1 404"), "Hino excluído não deveria existir mais no banco");
+
+                        // Cria segundo hino na mesma pasta e exclui a pasta inteira
+                        string rCrudAdd2 = DispatchMockHttp(dbSrv, "POST", "/api/db/hymn", "127.0.0.1", null, "{\"collectionId\":" + crudColId + ",\"title\":\"Hino Orfao Pasta\",\"slides\":[{\"role\":\"verse\",\"rawText\":\"LINHA\",\"renderedHtml\":\"LINHA\",\"annotations\":[]}]}", false);
+                        AssertTrue(rCrudAdd2.StartsWith("HTTP/1.1 200"), "Criar segundo hino para teste de exclusão de pasta falhou");
+                        string rCrudDelCol = DispatchMockHttp(dbSrv, "POST", "/api/db/collection/delete", "127.0.0.1", null, "{\"id\":" + crudColId + "}", false);
+                        AssertTrue(rCrudDelCol.StartsWith("HTTP/1.1 200") && rCrudDelCol.Contains("\"deleted\":true"), "POST /api/db/collection/delete falhou");
+                        string rCatAfterDel = DispatchMockHttp(dbSrv, "GET", "/api/db/catalog", "127.0.0.1", null, null, false);
+                        AssertTrue(!rCatAfterDel.Contains("Pasta CRUD Renomeada") && !rCatAfterDel.Contains("Hino Orfao Pasta"), "Pasta e hinos excluídos ainda apareceram em /api/db/catalog");
                     }
                     Console.WriteLine("   PASS: Updater seguro, banco SQLite (coletanea.db), importador PPTX, log 5 dias e configurações persistentes validados.");
                 }

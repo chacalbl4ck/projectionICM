@@ -1220,8 +1220,45 @@ runTest('Suporte a Slides Rich Animados, /api/db/asset e Exclusão de cias.db do
   assert(fs.existsSync(path.join(root, 'data', 'cias_sem_animacao.db')), 'data/cias_sem_animacao.db deve existir no repositório');
   assert(csCode.includes('cias_sem_animacao.db') && dbCli.includes('cias_sem_animacao.db'), 'C# e db_cli.py devem carregar cias_sem_animacao.db');
 
+  const indexHtml = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+  assert(indexHtml.includes('id="pptxUpdateStartSlide"') && indexHtml.includes('id="pptxUpdateKeepAnimations"') && indexHtml.includes('id="pptxSingleImportType"') && indexHtml.includes('id="pptxSingleStartSlide"') && indexHtml.includes('id="pptxSingleKeepAnimations"'), 'index.html deve solicitar slide inicial e preservação de animações na importação PPTX');
+  const coreJs = fs.readFileSync(path.join(root, 'js', 'core.js'), 'utf8');
+  assert(coreJs.includes('startSlide') && coreJs.includes('keepAnimations') && coreJs.includes('application/octet-stream'), 'js/core.js deve enviar startSlide, keepAnimations e upload binário PPTX');
+  assert(csCode.includes('ParseRichSlideXml') && csCode.includes('add_compilation') && dbCli.includes('add_compilation') && dbCli.includes('keep_animations'), 'C# e db_cli.py devem suportar startSlide, keepAnimations e add_compilation');
+
   const gitignore = fs.readFileSync(path.join(root, '.gitignore'), 'utf8');
   assert(gitignore.includes('data/user_*.db') && gitignore.includes('LOUVORES CIAS/'), '.gitignore deve ignorar data/user_*.db e LOUVORES CIAS/');
+});
+
+// 21. Validação de CRUD Completo de Pastas e Louvores (Criar, Editar, Renomear, Excluir)
+console.log('\n21) Validação de CRUD Completo de Pastas e Louvores:');
+
+runTest('Persistência SQLite e sincronização DOM/IndexedDB para pastas e louvores', () => {
+  const treeJs = fs.readFileSync(path.join(root, 'js', 'modules', 'tree.js'), 'utf8');
+  assert(treeJs.includes('HymnDB.deleteCollection(colDel.id)'), 'tree.js deve chamar HymnDB.deleteCollection ao excluir pasta');
+  assert(treeJs.includes('await HymnDB.deleteHymn('), 'tree.js deve aguardar HymnDB.deleteHymn ao excluir louvor');
+  assert(treeJs.includes('HymnDB.renameCollection('), 'tree.js deve persistir renomeação de pasta via HymnDB.renameCollection');
+  assert(treeJs.includes('await HymnDB.saveHymn(dados[pastaSelecionada], novoLouvor)'), 'tree.js deve persistir novo louvor no SQLite');
+
+  const storageJs = fs.readFileSync(path.join(root, 'js', 'modules', 'storage.js'), 'utf8');
+  assert(storageJs.includes('/api/db/collection/delete') && storageJs.includes('/api/db/collection/rename'), 'storage.js deve implementar deleteCollection e renameCollection');
+  assert(storageJs.includes('HymnDB.useSqlBackend || HymnDB.isHttpMode()'), 'storage.js deve usar backend HTTP mesmo se catálogo iniciar vazio');
+
+  const coreJs = fs.readFileSync(path.join(root, 'js', 'core.js'), 'utf8');
+  assert(coreJs.includes('inserirTagNoSlideAtivoDoEditor'), 'core.js deve suportar formatação litúrgica no Modo Slides');
+
+  const editorJs = fs.readFileSync(path.join(root, 'js', 'modules', 'hymn_editor.js'), 'utf8');
+  assert(editorJs.includes('inserirTagNoSlideAtivoDoEditor') && editorJs.includes('data-slide-idx'), 'hymn_editor.js deve expor inserção no slide ativo');
+
+  const csCode = fs.readFileSync(path.join(root, 'desktop', 'ProjecaoICM.cs'), 'utf8');
+  assert(csCode.includes('/api/db/collection/delete') && csCode.includes('/api/db/collection/rename'), 'ProjecaoICM.cs deve expor /api/db/collection/delete e /api/db/collection/rename');
+  assert(csCode.includes('DeleteCollection') && csCode.includes('RenameCollection'), 'ProjecaoICM.cs deve implementar DeleteCollection e RenameCollection');
+
+  const srvCode = fs.readFileSync(path.join(root, 'server.js'), 'utf8');
+  assert(srvCode.includes('/api/db/collection/delete') && srvCode.includes('/api/db/collection/rename'), 'server.js deve expor /api/db/collection/delete e /api/db/collection/rename');
+
+  const dbCli = fs.readFileSync(path.join(root, 'tools', 'db_cli.py'), 'utf8');
+  assert(dbCli.includes('delete_collection') && dbCli.includes('rename_collection'), 'tools/db_cli.py deve implementar delete_collection e rename_collection');
 });
 
 console.log('\n==================================================');

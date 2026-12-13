@@ -199,6 +199,7 @@
 
             var ta = document.createElement('textarea');
             ta.className = 'form-control form-control-sm bg-dark text-light border-secondary mb-2';
+            ta.setAttribute('data-slide-idx', String(sIdx));
             ta.rows = Math.min(8, Math.max(3, lineCount + 1));
             ta.style.fontFamily = 'inherit';
             ta.style.fontSize = '0.9rem';
@@ -457,6 +458,26 @@
 
     window.carregarLouvorNoEditor = carregarLouvorNoEditor;
     window.obterSlidesEditadosDoEditor = obterSlidesEditadosDoEditor;
+    window.isHymnEditorRawMode = function() { return !!editorState.rawMode; };
+    window.inserirTagNoSlideAtivoDoEditor = function(tagInicio, tagFim) {
+        if (editorState.rawMode || !Array.isArray(editorState.slides) || editorState.slides.length === 0) return false;
+        var idx = Math.max(0, Math.min(editorState.slides.length - 1, editorState.activeSlideIdx || 0));
+        var ta = document.querySelector('#slideEditorList textarea[data-slide-idx="' + idx + '"]');
+        var slide = editorState.slides[idx];
+        if (!ta || !slide) return false;
+        var st = ta.selectionStart || 0;
+        var en = ta.selectionEnd || 0;
+        var val = ta.value || '';
+        var selected = val.substring(st, en);
+        var replacement = tagInicio + selected + tagFim;
+        ta.value = val.substring(0, st) + replacement + val.substring(en);
+        slide.rawText = ta.value;
+        ta.focus();
+        ta.setSelectionRange(st + tagInicio.length, en + tagInicio.length);
+        syncRawTextareaFromSlides();
+        if (typeof marcarAlteracoesPendentes === 'function') marcarAlteracoesPendentes(true);
+        return true;
+    };
 
     document.addEventListener('DOMContentLoaded', function() {
         var btnAdd = document.getElementById('btnAddSlideCard');

@@ -222,9 +222,12 @@ function renderizarArvoreNativa(dadosLouvores, listaAvisos, listaImagens) {
     dadosLouvores.forEach((item, index) => {
         const noPasta = criarNoPastaComMidias(item.name, item.songs, item.media, item.warnings, index);
         container.appendChild(noPasta);
-        $('#listaDePastas').append('<a class="dropdown-item" href="#" data-id="'+index+'">'+item.name+'</a>');
-        $('#selectMediaFolder').append('<option value="'+index+'">📁 '+item.name+'</option>');
-        $('#selectWarningFolder').append('<option value="'+index+'">📁 '+item.name+'</option>');
+        var $dropLink = $('<a class="dropdown-item" href="#"></a>').attr('data-id', index).text(item.name || '');
+        $('#listaDePastas').append($dropLink);
+        var $optMed = $('<option></option>').attr('value', index).text('📁 ' + (item.name || ''));
+        var $optWrn = $('<option></option>').attr('value', index).text('📁 ' + (item.name || ''));
+        $('#selectMediaFolder').append($optMed);
+        $('#selectWarningFolder').append($optWrn);
     });
 
     if (typeof window.filtrarArvoreSemReabrir === 'function' && lastSearchQuery !== '') {
@@ -234,7 +237,7 @@ function renderizarArvoreNativa(dadosLouvores, listaAvisos, listaImagens) {
         window.notificarCatalogoRemoto();
     }
 
-    $('#listaDePastas a').click(function(e) {
+    $('#listaDePastas a').off('click').on('click', async function(e) {
         e.preventDefault();
         var pastaSelecionada = parseInt($(this).attr("data-id"));
         if (isNaN(pastaSelecionada) || !dados[pastaSelecionada]) return;
@@ -251,6 +254,21 @@ function renderizarArvoreNativa(dadosLouvores, listaAvisos, listaImagens) {
             isCustomEdited: true
         };
 
+        var persistedToSql = false;
+        if (typeof HymnDB !== 'undefined' && (HymnDB.useSqlBackend || HymnDB.isHttpMode()) && (dados[pastaSelecionada].id || 0) > 0) {
+            try {
+                var createdHymn = await HymnDB.saveHymn(dados[pastaSelecionada], novoLouvor);
+                if (createdHymn && createdHymn.id) {
+                    Object.assign(novoLouvor, createdHymn);
+                    persistedToSql = true;
+                }
+            } catch (errNew) {
+                console.error("Falha ao criar louvor no SQLite:", errNew);
+                alert("Erro ao criar louvor no banco de dados: " + (errNew && errNew.message ? errNew.message : errNew));
+                return;
+            }
+        }
+
         if (!dados[pastaSelecionada].songs) dados[pastaSelecionada].songs = [];
         dados[pastaSelecionada].songs.push(novoLouvor);
         var lastAdded = dados[pastaSelecionada].songs.length - 1;
@@ -258,11 +276,12 @@ function renderizarArvoreNativa(dadosLouvores, listaAvisos, listaImagens) {
         pastaAtiva = pastaSelecionada;
         louvorAtivo = lastAdded;
         ref_selected = `${pastaAtiva}_${louvorAtivo}`;
-        
+
         folderOpenState['song-' + pastaSelecionada] = true;
-        marcarAlteracoesPendentes(true);
+        if (typeof salvarAcervoCompleto === 'function') await salvarAcervoCompleto(dados);
+        marcarAlteracoesPendentes(!persistedToSql, persistedToSql);
         renderizarArvoreNativa(dados, avisos, imagens);
-        
+
         var detailsEl = document.querySelector(`details[data-folder-id="${pastaSelecionada}"]`);
         if (detailsEl) {
             detailsEl.open = true;
@@ -523,19 +542,23 @@ $(document).ready(function() {
             return;
         }
 
+        var safeEsc = function(s) { return $('<div>').text(String(s || '')).html(); };
         if(tipo === "song"){
-            $('#excluirModal').find('.modal-body p').html("Deseja realmente apagar a música <strong>"+selecionado.textContent+"</strong> ?");
+            $('#excluirModal').find('.modal-body p').html("Deseja realmente apagar a música <strong>"+safeEsc(selecionado.textContent)+"</strong> ?");
         } else if(tipo === "folder") {
-            $('#excluirModal').find('.modal-body p').html("Deseja realmente apagar a pasta <strong>"+selecionado.textContent+"</strong> e todo o seu conteúdo ?");
+            $('#excluirModal').find('.modal-body p').html("Deseja realmente apagar a pasta <strong>"+safeEsc(selecionado.textContent)+"</strong> e todo o seu conteúdo ?");
         } else {
-            $('#excluirModal').find('.modal-body p').html("Deseja apagar <strong>"+selecionado.textContent+"</strong> ?");
+            $('#excluirModal').find('.modal-body p').html("Deseja apagar <strong>"+safeEsc(selecionado.textContent)+"</strong> ?");
         } 
         $('#excluirModal').modal('toggle');
     });
 
-    $("#confirmDeleteFromTree").click(async function(){
+    $("#confirmDeleteFromTree").off('click').on('click', async function(){
         const selecionado = document.querySelector('#songList .selected');
-        if(!selecionado) return;
+        if(!selecionado) {
+            $('#excluirModal').modal('hide');
+            return;
+        }
 
         const tipo = selecionado.dataset.tipo;
 
@@ -543,66 +566,134 @@ $(document).ready(function() {
             alert("Este arquivo está em uma pasta monitorada no seu computador. Para excluí-lo, apague ou mova o arquivo diretamente na pasta correspondente no computador.");
             return;
         }
-        
-        if (tipo === "folder") {
-            const cat = selecionado.dataset.category;
-            if (cat === "song") {
-                const folderId = parseInt(selecionado.dataset.folderId);
-                dados.splice(folderId, 1);
-            } else if (cat === "warning") {
-                avisos = [];
-            } else if (cat === "image") {
-                imagens = [];
-            }
-        } else {
-            const itemId = parseInt(selecionado.dataset.id);
-            if(tipo === "song"){
-                const folderId = parseInt(selecionado.closest('details').dataset.folderId);
-                var songDel = (dados[folderId] && dados[folderId].songs) ? dados[folderId].songs[itemId] : null;
-                if (songDel && songDel.id && typeof HymnDB !== 'undefined') {
-                    HymnDB.deleteHymn(songDel.id);
-                }
-                dados[folderId].songs.splice(itemId, 1);
-            } else if(tipo === "media"){
-                const detailsEl = selecionado.closest('details');
-                const folderId = parseInt(selecionado.dataset.folderId !== undefined ? selecionado.dataset.folderId : (detailsEl ? detailsEl.dataset.folderId : -1));
-                if (folderId >= 0 && dados[folderId] && dados[folderId].media) {
-                    dados[folderId].media.splice(itemId, 1);
-                } else if (imagens && imagens[itemId]) {
-                    imagens.splice(itemId, 1);
-                }
-            } else if(tipo === "image"){
-                imagens.splice(itemId, 1);
-            } else if(tipo === "warning"){
-                const folderId = (selecionado.dataset.folderId !== undefined) ? parseInt(selecionado.dataset.folderId) : (selecionado.closest('details') && selecionado.closest('details').dataset.folderId !== undefined ? parseInt(selecionado.closest('details').dataset.folderId) : -1);
-                if (folderId >= 0 && dados[folderId] && dados[folderId].warnings) {
-                    dados[folderId].warnings.splice(itemId, 1);
-                } else {
-                    avisos.splice(itemId, 1);
-                }
-            }
-        }
-        
-        ref_selected = "0_0";
-        
-        try { localStorage.setItem('warnings', JSON.stringify(avisos)); } catch(e){}
+
+        var btnConfirmDel = $(this);
+        btnConfirmDel.prop('disabled', true);
         try {
-            var imgSanit = (imagens || []).map(function(m) {
-                return { id: m.id, name: m.name, fileName: m.fileName, fileSize: m.fileSize, type: m.type, isLocalRef: !!m.isLocalRef, src: "", image: "" };
-            });
-            localStorage.setItem('images', JSON.stringify(imgSanit));
-        } catch(e){}
-        if (typeof salvarAcervoCompleto === 'function') await salvarAcervoCompleto(dados);
-        atualizaListasFromJSON(dados); 
-        
-        if (dados.length > 0 && dados[0].songs && dados[0].songs.length > 0) {
-            $('#title').val(dados[0].songs[0].title); 
-            $('#content').val(dados[0].songs[0].content);
-        } else {
-            $('#title').val(""); 
-            $('#content').val("");
+            var assetFolderToSync = null;
+
+            if (tipo === "folder") {
+                const cat = selecionado.dataset.category;
+                if (cat === "song") {
+                    const folderId = parseInt(selecionado.dataset.folderId);
+                    if (!isNaN(folderId) && dados[folderId]) {
+                        var colDel = dados[folderId];
+                        if (colDel.id && typeof HymnDB !== 'undefined' && typeof HymnDB.deleteCollection === 'function') {
+                            try {
+                                await HymnDB.deleteCollection(colDel.id);
+                            } catch (errDelCol) {
+                                alert("Erro ao excluir a pasta do banco de dados: " + (errDelCol && errDelCol.message ? errDelCol.message : errDelCol));
+                                return;
+                            }
+                        }
+                        if (typeof projecao !== 'undefined' && Array.isArray(projecao)) {
+                            projecao = projecao.filter(function(q) {
+                                return q.folderId !== folderId;
+                            }).map(function(q) {
+                                if (typeof q.folderId === 'number' && q.folderId > folderId) {
+                                    q.folderId -= 1;
+                                }
+                                return q;
+                            });
+                        }
+                        dados.splice(folderId, 1);
+                        pastaAtiva = 0;
+                        louvorAtivo = 0;
+                    }
+                } else if (cat === "warning") {
+                    avisos = [];
+                } else if (cat === "image") {
+                    imagens = [];
+                }
+            } else {
+                const itemId = parseInt(selecionado.dataset.id);
+                if(tipo === "song"){
+                    const detailsEl = selecionado.closest('details');
+                    const folderId = detailsEl ? parseInt(detailsEl.dataset.folderId) : -1;
+                    var songDel = (folderId >= 0 && dados[folderId] && dados[folderId].songs) ? dados[folderId].songs[itemId] : null;
+                    if (!songDel) {
+                        alert("Não foi possível localizar o louvor selecionado.");
+                        return;
+                    }
+                    if ((songDel.id || songDel.uid) && typeof HymnDB !== 'undefined') {
+                        try {
+                            await HymnDB.deleteHymn({ id: songDel.id || 0, uid: songDel.uid || '' });
+                        } catch (errDelH) {
+                            alert("Erro ao excluir o louvor do banco de dados: " + (errDelH && errDelH.message ? errDelH.message : errDelH));
+                            return;
+                        }
+                    }
+                    if (typeof projecao !== 'undefined' && Array.isArray(projecao)) {
+                        projecao = projecao.filter(function(q) {
+                            return !(q.type === 's' && q.folderId === folderId && q.id === itemId);
+                        }).map(function(q) {
+                            if (q.type === 's' && q.folderId === folderId && q.id > itemId) {
+                                q.id -= 1;
+                            }
+                            return q;
+                        });
+                    }
+                    dados[folderId].songs.splice(itemId, 1);
+                    if (pastaAtiva === folderId) {
+                        if (louvorAtivo === itemId) {
+                            louvorAtivo = (dados[folderId].songs.length > 0) ? Math.min(itemId, dados[folderId].songs.length - 1) : 0;
+                        } else if (louvorAtivo > itemId) {
+                            louvorAtivo -= 1;
+                        }
+                    }
+                } else if(tipo === "media"){
+                    const detailsEl = selecionado.closest('details');
+                    const folderId = parseInt(selecionado.dataset.folderId !== undefined ? selecionado.dataset.folderId : (detailsEl ? detailsEl.dataset.folderId : -1));
+                    if (folderId >= 0 && dados[folderId] && dados[folderId].media) {
+                        dados[folderId].media.splice(itemId, 1);
+                        assetFolderToSync = dados[folderId];
+                    } else if (imagens && imagens[itemId]) {
+                        imagens.splice(itemId, 1);
+                    }
+                } else if(tipo === "image"){
+                    imagens.splice(itemId, 1);
+                } else if(tipo === "warning"){
+                    const folderId = (selecionado.dataset.folderId !== undefined) ? parseInt(selecionado.dataset.folderId) : (selecionado.closest('details') && selecionado.closest('details').dataset.folderId !== undefined ? parseInt(selecionado.closest('details').dataset.folderId) : -1);
+                    if (folderId >= 0 && dados[folderId] && dados[folderId].warnings) {
+                        dados[folderId].warnings.splice(itemId, 1);
+                        assetFolderToSync = dados[folderId];
+                    } else {
+                        avisos.splice(itemId, 1);
+                    }
+                }
+            }
+
+            if (assetFolderToSync && assetFolderToSync.id && typeof window.salvarAssetsPastaNoBanco === 'function') {
+                try { await window.salvarAssetsPastaNoBanco(assetFolderToSync); } catch (eAst) {}
+            }
+
+            if (dados.length > 0 && dados[pastaAtiva] && dados[pastaAtiva].songs && dados[pastaAtiva].songs[louvorAtivo]) {
+                ref_selected = pastaAtiva + "_" + louvorAtivo;
+            } else if (dados.length > 0 && dados[0].songs && dados[0].songs.length > 0) {
+                pastaAtiva = 0;
+                louvorAtivo = 0;
+                ref_selected = "0_0";
+            } else {
+                pastaAtiva = (dados.length > 0) ? 0 : -1;
+                louvorAtivo = -1;
+                ref_selected = "";
+            }
+
+            try { localStorage.setItem('warnings', JSON.stringify(avisos)); } catch(e){}
+            try {
+                var imgSanit = (imagens || []).map(function(m) {
+                    return { id: m.id, name: m.name, fileName: m.fileName, fileSize: m.fileSize, type: m.type, isLocalRef: !!m.isLocalRef, src: "", image: "" };
+                });
+                localStorage.setItem('images', JSON.stringify(imgSanit));
+            } catch(e){}
+            if (typeof salvarAcervoCompleto === 'function') await salvarAcervoCompleto(dados);
+            atualizaListasFromJSON(dados);
+            if (typeof popularSelectPastasPptx === 'function') popularSelectPastasPptx();
+            if (typeof reloadProjectionList === 'function') reloadProjectionList();
+            $('#excluirModal').modal('hide');
+        } finally {
+            btnConfirmDel.prop('disabled', false);
         }
-        $('#excluirModal').modal('hide'); 
     });
 
     $("#newFolder").off('click').on('click', function(){ 
@@ -627,7 +718,7 @@ $(document).ready(function() {
         }
         if (!Array.isArray(dados)) dados = [];
         var newFolderObj = { name: name, type: "s", songs: [], media: [], warnings: [] };
-        if (typeof HymnDB !== 'undefined' && HymnDB.useSqlBackend) {
+        if (typeof HymnDB !== 'undefined' && (HymnDB.useSqlBackend || HymnDB.isHttpMode())) {
             try {
                 var crResp = await fetch('/api/db/collection', {
                     method: 'POST',
@@ -638,19 +729,29 @@ $(document).ready(function() {
                     var crData = await crResp.json();
                     if (crData && crData.ok && crData.collection) {
                         newFolderObj = Object.assign(newFolderObj, crData.collection);
+                        HymnDB.useSqlBackend = true;
+                    } else {
+                        alert("Não foi possível criar a pasta no banco de dados.");
+                        return;
                     }
+                } else {
+                    alert("Erro HTTP " + crResp.status + " ao criar pasta no banco de dados.");
+                    return;
                 }
-            } catch (e) { console.warn('Falha ao criar coleção no SQLite:', e); }
+            } catch (e) {
+                console.warn('Falha ao criar coleção no SQLite:', e);
+                alert("Erro de comunicação ao criar pasta no banco de dados.");
+                return;
+            }
         }
         dados.push(newFolderObj);
         var newIdx = dados.length - 1;
         folderOpenState['song-' + newIdx] = true;
 
+        if (typeof salvarAcervoCompleto === 'function') await salvarAcervoCompleto(dados);
         marcarAlteracoesPendentes(false, !!(typeof HymnDB !== 'undefined' && HymnDB.useSqlBackend));
-        if (typeof HymnDB === 'undefined' || !HymnDB.useSqlBackend) {
-            await salvarAcervoCompleto(dados);
-        }
         renderizarArvoreNativa(dados, avisos, imagens);
+        if (typeof popularSelectPastasPptx === 'function') popularSelectPastasPptx();
 
         var novaPastaEl = document.querySelector(`details[data-folder-id="${newIdx}"]`);
         if (novaPastaEl) {
@@ -697,7 +798,7 @@ $(document).ready(function() {
         $('#renameFolderModal').modal('show');
     });
 
-    $("#confirmRenameFolder").click(async function(){ 
+    $("#confirmRenameFolder").off('click').on('click', async function(){ 
         const folderId = $('#renameFolderModal').data('folderId');
         const novoNome = $('#renameFolderInput').val().trim();
 
@@ -707,9 +808,18 @@ $(document).ready(function() {
         }
 
         if (folderId !== undefined && dados[folderId]) {
+            if (dados[folderId].id && typeof HymnDB !== 'undefined' && typeof HymnDB.renameCollection === 'function') {
+                try {
+                    await HymnDB.renameCollection(dados[folderId].id, novoNome);
+                } catch (errRen) {
+                    alert("Erro ao renomear a pasta no banco de dados: " + (errRen && errRen.message ? errRen.message : errRen));
+                    return;
+                }
+            }
             dados[folderId].name = novoNome;
             if (typeof salvarAcervoCompleto === 'function') await salvarAcervoCompleto(dados);
             atualizaListasFromJSON(dados);
+            if (typeof popularSelectPastasPptx === 'function') popularSelectPastasPptx();
             marcarAlteracoesPendentes(false, !!(typeof HymnDB !== 'undefined' && HymnDB.useSqlBackend));
             $('#renameFolderModal').modal('hide');
         }

@@ -339,16 +339,24 @@
                 <div class="card bg-secondary text-light border-0 mb-3">
                   <div class="card-body p-3">
                     <h6 class="text-warning font-weight-bold mb-1"><i class="fas fa-sync-alt mr-1"></i> Atualizar Coletânea Principal via PPTX</h6>
-                    <p class="small text-light mb-2">Selecione o arquivo <code>.pptx</code> oficial da Coletânea (Slide 1 com numeração e demais slides com louvores, gráficos de BIS, CORO, FINAL e repetições).</p>
+                    <p class="small text-light mb-2">Selecione o arquivo <code>.pptx</code> da Coletânea e informe em qual slide começam os louvores (pula os slides de índice).</p>
                     <div class="form-row align-items-end">
-                      <div class="col-md-7 mb-2">
+                      <div class="col-md-5 mb-2">
                         <label for="pptxUpdateFile" class="small mb-1">Arquivo da Coletânea (.pptx):</label>
                         <input type="file" id="pptxUpdateFile" class="form-control-file bg-dark text-light p-1 rounded border border-dark" accept=".pptx">
                       </div>
-                      <div class="col-md-5 mb-2">
+                      <div class="col-md-3 mb-2">
+                        <label for="pptxUpdateStartSlide" class="small mb-1">Louvores a partir do slide:</label>
+                        <input type="number" id="pptxUpdateStartSlide" class="form-control form-control-sm bg-dark text-light border-dark" value="2" min="1" title="Ex: 2 se o Slide 1 for índice; 6 se os Slides 1 a 5 forem índice">
+                      </div>
+                      <div class="col-md-4 mb-2">
                         <label for="pptxEditionLabel" class="small mb-1">Rótulo da Edição:</label>
                         <input type="text" id="pptxEditionLabel" class="form-control form-control-sm bg-dark text-light border-dark" value="2027" placeholder="Ex: 2027">
                       </div>
+                    </div>
+                    <div class="custom-control custom-checkbox mb-1">
+                      <input type="checkbox" class="custom-control-input" id="pptxUpdateKeepAnimations">
+                      <label class="custom-control-label small" for="pptxUpdateKeepAnimations">Manter animações, fundos e recursos gráficos (como os slides das CIAs)</label>
                     </div>
                     <div class="custom-control custom-checkbox mb-2">
                       <input type="checkbox" class="custom-control-input" id="pptxPreserveCustom" checked>
@@ -362,21 +370,38 @@
 
                 <div class="card bg-secondary text-light border-0">
                   <div class="card-body p-3">
-                    <h6 class="text-info font-weight-bold mb-1"><i class="fas fa-plus-circle mr-1"></i> Importar Novo Louvor via PPTX Separado</h6>
-                    <p class="small text-light mb-2">Importe um único louvor em <code>.pptx</code> separado (preservando seus slides, CORO, FINAL e chaves de repetição) direto para a pasta escolhida.</p>
+                    <h6 class="text-info font-weight-bold mb-1"><i class="fas fa-plus-circle mr-1"></i> Importar Louvor Único ou Compilação via PPTX</h6>
+                    <p class="small text-light mb-2">Importe um louvor separado ou uma compilação completa com índice para a pasta escolhida (gravado nos bancos de usuário <code>user_*.db</code>).</p>
                     <div class="form-row">
-                      <div class="col-md-6 mb-2">
+                      <div class="col-md-5 mb-2">
                         <label for="pptxTargetCollection" class="small mb-1">Pasta / Coleção de Destino:</label>
                         <select id="pptxTargetCollection" class="form-control form-control-sm bg-dark text-light border-dark"></select>
                       </div>
-                      <div class="col-md-6 mb-2">
-                        <label for="pptxSingleTitle" class="small mb-1">Título (opcional):</label>
-                        <input type="text" id="pptxSingleTitle" class="form-control form-control-sm bg-dark text-light border-dark" placeholder="Auto (slide ou nome do arquivo)">
+                      <div class="col-md-4 mb-2">
+                        <label for="pptxSingleImportType" class="small mb-1">Tipo de Arquivo:</label>
+                        <select id="pptxSingleImportType" class="form-control form-control-sm bg-dark text-light border-dark">
+                          <option value="add_hymn">Louvor único (arquivo avulso)</option>
+                          <option value="add_compilation">Compilação com índice (vários louvores)</option>
+                        </select>
+                      </div>
+                      <div class="col-md-3 mb-2">
+                        <label for="pptxSingleStartSlide" class="small mb-1">A partir do slide:</label>
+                        <input type="number" id="pptxSingleStartSlide" class="form-control form-control-sm bg-dark text-light border-dark" value="1" min="1" title="Informe em qual slide começam os louvores (ex: 6 para índice nos slides 1 a 5)">
                       </div>
                     </div>
-                    <div class="form-group mb-2">
-                      <label for="pptxSingleFile" class="small mb-1">Arquivo do Louvor (.pptx):</label>
-                      <input type="file" id="pptxSingleFile" class="form-control-file bg-dark text-light p-1 rounded border border-dark" accept=".pptx">
+                    <div class="form-row align-items-end">
+                      <div class="col-md-6 mb-2" id="pptxSingleTitleGroup">
+                        <label for="pptxSingleTitle" class="small mb-1">Título (opcional, louvor único):</label>
+                        <input type="text" id="pptxSingleTitle" class="form-control form-control-sm bg-dark text-light border-dark" placeholder="Auto (slide ou nome do arquivo)">
+                      </div>
+                      <div class="col-md-6 mb-2">
+                        <label for="pptxSingleFile" class="small mb-1">Arquivo PPTX (.pptx):</label>
+                        <input type="file" id="pptxSingleFile" class="form-control-file bg-dark text-light p-1 rounded border border-dark" accept=".pptx">
+                      </div>
+                    </div>
+                    <div class="custom-control custom-checkbox mb-2">
+                      <input type="checkbox" class="custom-control-input" id="pptxSingleKeepAnimations">
+                      <label class="custom-control-label small" for="pptxSingleKeepAnimations">Manter animações, fundos e recursos gráficos (como os slides das CIAs)</label>
                     </div>
                     <button type="button" id="btnRunPptxSingle" class="btn btn-info font-weight-bold btn-sm">
                       <i class="fas fa-file-powerpoint mr-1"></i> Importar Louvor em PPTX

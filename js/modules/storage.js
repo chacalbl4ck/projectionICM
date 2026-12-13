@@ -338,31 +338,36 @@ const HymnDB = {
     cacheCatalog: async function(collections) {
         var db = await HymnDB.init();
         if (!db || !Array.isArray(collections)) return;
-        try {
-            var tx = db.transaction(["collections", "hymns"], "readwrite");
-            var cStore = tx.objectStore("collections");
-            var hStore = tx.objectStore("hymns");
-            cStore.clear();
-            hStore.clear();
-            collections.forEach(function(col) {
-                var cCopy = {
-                    id: col.id, slug: col.slug, name: col.name, edition: col.edition,
-                    isPrimary: !!col.isPrimary, sortOrder: col.sortOrder || 0,
-                    media: col.media || [], warnings: col.warnings || []
-                };
-                cStore.put(cCopy);
-                (col.songs || []).forEach(function(s) {
-                    hStore.put({
-                        id: s.id, collectionId: col.id, uid: s.uid, number: s.number || '',
-                        title: s.title, slideCount: s.slideCount || 0,
-                        hasChorus: !!s.hasChorus, hasFinal: !!s.hasFinal, hasRepeats: !!s.hasRepeats,
-                        isCustomEdited: !!s.isCustomEdited, source: s.source || 'system'
+        return new Promise(function(resolve) {
+            try {
+                var tx = db.transaction(["collections", "hymns"], "readwrite");
+                var cStore = tx.objectStore("collections");
+                var hStore = tx.objectStore("hymns");
+                cStore.clear();
+                hStore.clear();
+                collections.forEach(function(col) {
+                    var cCopy = {
+                        id: col.id, slug: col.slug, name: col.name, edition: col.edition,
+                        isPrimary: !!col.isPrimary, sortOrder: col.sortOrder || 0,
+                        media: col.media || [], warnings: col.warnings || []
+                    };
+                    cStore.put(cCopy);
+                    (col.songs || []).forEach(function(s) {
+                        hStore.put({
+                            id: s.id, collectionId: col.id, uid: s.uid, number: s.number || '',
+                            title: s.title, slideCount: s.slideCount || 0,
+                            hasChorus: !!s.hasChorus, hasFinal: !!s.hasFinal, hasRepeats: !!s.hasRepeats,
+                            isCustomEdited: !!s.isCustomEdited, source: s.source || 'system'
+                        });
                     });
                 });
-            });
-        } catch (e) {
-            console.warn("Falha ao atualizar cache de catálogo no HymnDB:", e);
-        }
+                tx.oncomplete = function() { resolve(true); };
+                tx.onerror = function() { resolve(false); };
+            } catch (e) {
+                console.warn("Falha ao atualizar cache de catálogo no HymnDB:", e);
+                resolve(false);
+            }
+        });
     },
     getSlidesFromIdb: async function(hymnId) {
         var db = await HymnDB.init();
@@ -390,7 +395,7 @@ const HymnDB = {
                 var resp = await fetch('/api/db/catalog', { cache: 'no-store' });
                 if (resp.ok) {
                     var data = await resp.json();
-                    if (data && data.ok && Array.isArray(data.collections) && data.collections.length > 0) {
+                    if (data && data.ok && Array.isArray(data.collections)) {
                         HymnDB.useSqlBackend = true;
                         HymnDB.cacheCatalog(data.collections);
                         return data.collections.map(function(col) {
@@ -476,53 +481,147 @@ const HymnDB = {
         var payload = Object.assign({}, songPayload, {
             collectionId: (collectionObj && collectionObj.id) ? collectionObj.id : (songPayload.collectionId || 0)
         });
-        if (HymnDB.isHttpMode()) {
+        if (HymnDB.useSqlBackend || HymnDB.isHttpMode()) {
             var resp = await fetch('/api/db/hymn', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(payload)
             });
-            if (resp.ok) {
-                var res = await resp.json();
-                if (res && res.ok && res.hymn) {
-                    await HymnDB.saveSlidesToIdb(res.hymn.id, res.hymn.slides || []);
-                    var db = await HymnDB.init();
-                    if (db) {
-                        try {
-                            var tx = db.transaction("hymns", "readwrite");
-                            tx.objectStore("hymns").put({
-                                id: res.hymn.id, collectionId: res.hymn.collectionId, uid: res.hymn.uid,
-                                number: res.hymn.number || '', title: res.hymn.title,
-                                slideCount: (res.hymn.slides || []).length,
-                                hasChorus: !!res.hymn.hasChorus, hasFinal: !!res.hymn.hasFinal,
-                                hasRepeats: !!res.hymn.hasRepeats, isCustomEdited: true, source: res.hymn.source || 'user'
-                            });
-                        } catch (e) {}
-                    }
-                    return res.hymn;
-                }
+            var res = null;
+            try { res = await resp.json(); } catch (eJson) {}
+            if (!resp.ok || !res || !res.ok || !res.hymn) {
+                throw new Error((res && res.error) ? res.error : ('Erro HTTP ' + resp.status + ' ao salvar louvor no banco SQLite.'));
             }
+            HymnDB.useSqlBackend = true;
+            await HymnDB.saveSlidesToIdb(res.hymn.id, res.hymn.slides || []);
+            var db = await HymnDB.init();
+            if (db) {
+                await new Promise(function(resolve) {
+                    try {
+                        var tx = db.transaction("hymns", "readwrite");
+                        tx.objectStore("hymns").put({
+                            id: res.hymn.id, collectionId: res.hymn.collectionId, uid: res.hymn.uid,
+                            number: res.hymn.number || '', title: res.hymn.title,
+                            slideCount: (res.hymn.slides || []).length,
+                            hasChorus: !!res.hymn.hasChorus, hasFinal: !!res.hymn.hasFinal,
+                            hasRepeats: !!res.hymn.hasRepeats, isCustomEdited: true, source: res.hymn.source || 'user'
+                        });
+                        tx.oncomplete = function() { resolve(true); };
+                        tx.onerror = function() { resolve(false); };
+                    } catch (e) { resolve(false); }
+                });
+            }
+            return res.hymn;
         }
         return payload;
     },
-    deleteHymn: async function(hymnId) {
-        if (!hymnId) return false;
-        if (HymnDB.isHttpMode()) {
-            try {
-                await fetch('/api/db/hymn/delete', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ id: hymnId })
-                });
-            } catch (e) { console.warn("Erro ao remover hino no SQLite:", e); }
+    deleteHymn: async function(hymnOrId) {
+        var hymnId = (hymnOrId && typeof hymnOrId === 'object') ? (parseInt(hymnOrId.id, 10) || 0) : (parseInt(hymnOrId, 10) || 0);
+        var uid = (hymnOrId && typeof hymnOrId === 'object' && hymnOrId.uid) ? String(hymnOrId.uid) : '';
+        if (!hymnId && !uid) return false;
+
+        if (HymnDB.useSqlBackend || HymnDB.isHttpMode()) {
+            var resp = await fetch('/api/db/hymn/delete', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ id: hymnId, uid: uid })
+            });
+            var res = null;
+            try { res = await resp.json(); } catch (eJson) {}
+            if (!resp.ok || !res || !res.ok) {
+                throw new Error((res && res.error) ? res.error : ('Erro HTTP ' + resp.status + ' ao excluir louvor.'));
+            }
+        }
+        var db = await HymnDB.init();
+        if (db && hymnId > 0) {
+            await new Promise(function(resolve) {
+                try {
+                    var tx = db.transaction(["hymns", "slides"], "readwrite");
+                    tx.objectStore("hymns").delete(hymnId);
+                    tx.objectStore("slides").delete(hymnId);
+                    tx.oncomplete = function() { resolve(true); };
+                    tx.onerror = function() { resolve(false); };
+                } catch (e) { resolve(false); }
+            });
+        }
+        return true;
+    },
+    deleteCollection: async function(collectionId) {
+        var cid = parseInt(collectionId, 10) || 0;
+        if (cid <= 0) return false;
+
+        if (HymnDB.useSqlBackend || HymnDB.isHttpMode()) {
+            var resp = await fetch('/api/db/collection/delete', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ id: cid })
+            });
+            var res = null;
+            try { res = await resp.json(); } catch (eJson) {}
+            if (!resp.ok || !res || !res.ok) {
+                throw new Error((res && res.error) ? res.error : ('Erro HTTP ' + resp.status + ' ao excluir pasta.'));
+            }
         }
         var db = await HymnDB.init();
         if (db) {
-            try {
-                var tx = db.transaction(["hymns", "slides"], "readwrite");
-                tx.objectStore("hymns").delete(hymnId);
-                tx.objectStore("slides").delete(hymnId);
-            } catch (e) {}
+            await new Promise(function(resolve) {
+                try {
+                    var tx = db.transaction(["collections", "hymns", "slides"], "readwrite");
+                    var cStore = tx.objectStore("collections");
+                    var hStore = tx.objectStore("hymns");
+                    var sStore = tx.objectStore("slides");
+                    cStore.delete(cid);
+                    try {
+                        var idx = hStore.index("collectionId");
+                        var reqKeys = idx.getAllKeys(cid);
+                        reqKeys.onsuccess = function() {
+                            (reqKeys.result || []).forEach(function(hid) {
+                                hStore.delete(hid);
+                                sStore.delete(hid);
+                            });
+                        };
+                    } catch (eIdx) {}
+                    tx.oncomplete = function() { resolve(true); };
+                    tx.onerror = function() { resolve(false); };
+                } catch (e) { resolve(false); }
+            });
+        }
+        return true;
+    },
+    renameCollection: async function(collectionId, name) {
+        var cid = parseInt(collectionId, 10) || 0;
+        var cleanName = String(name || '').trim();
+        if (cid <= 0 || !cleanName) return false;
+
+        if (HymnDB.useSqlBackend || HymnDB.isHttpMode()) {
+            var resp = await fetch('/api/db/collection/rename', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ id: cid, name: cleanName })
+            });
+            var res = null;
+            try { res = await resp.json(); } catch (eJson) {}
+            if (!resp.ok || !res || !res.ok) {
+                throw new Error((res && res.error) ? res.error : ('Erro HTTP ' + resp.status + ' ao renomear pasta.'));
+            }
+        }
+        var db = await HymnDB.init();
+        if (db) {
+            await new Promise(function(resolve) {
+                try {
+                    var tx = db.transaction("collections", "readwrite");
+                    var cStore = tx.objectStore("collections");
+                    var req = cStore.get(cid);
+                    req.onsuccess = function() {
+                        if (req.result) {
+                            req.result.name = cleanName;
+                            cStore.put(req.result);
+                        }
+                    };
+                    tx.oncomplete = function() { resolve(true); };
+                    tx.onerror = function() { resolve(false); };
+                } catch (e) { resolve(false); }
+            });
         }
         return true;
     },

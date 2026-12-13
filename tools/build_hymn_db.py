@@ -24,8 +24,9 @@ NS = {
     'r': 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
 }
 
-LABEL_RE = re.compile(r'^(BIS|\(?\d+\s*[Xx]\)?|\[[HMhm]{1,3}\]|H|M|CORO|FINAL:?)$', re.I)
+LABEL_RE = re.compile(r'^(BIS|\(?\d+\s*[Xx]\)?|\[[HMhm]{1,3}\]|H|M|CORO|FINAL:?|VAR[ÕO]ES|SERVAS|TODOS)$', re.I)
 TITLE_NUM_RE = re.compile(r'^0*(\d{1,4})\s*[–—\-]\s*(.+)$')
+LITURGICAL_LINE_RE = re.compile(r'^(CORO|REFR[ÃA]O|FINAL|INSTRUMENTO|BIS|\(?\d+\s*[Xx]\)?|\[?[HM]{1,3}\]?|VAR[ÕO]ES|SERVAS|TODOS)\b', re.I)
 
 
 def normalize_search_text(text):
@@ -185,31 +186,48 @@ def parse_slide_from_xml(xml_bytes, expected_number_str=None):
     header_title = None
     braces = []
     rep_labels = []
-    lyric_shapes = []
+    candidates = []
 
     for sh in shapes:
         joined = sh['joined']
-        if joined == 'Índice' and sh['x'] > 9500000 and sh['y'] > 5800000:
+        if re.match(r'^[ÍI]NDICE$', joined.strip(), re.I) and (sh['y'] > 5000000 or sh['x'] > 8500000 or sh['cx'] < 3000000):
             continue
         if sh['prst'] in ('rightBrace', 'custGeom') and not joined:
             braces.append(sh)
             continue
 
-        first_line = sh['non_empty'][0]['plain'] if sh['non_empty'] else ''
-        # Barra de título superior/inferior na primeira estrofe
-        if len(sh['non_empty']) == 1 and TITLE_NUM_RE.match(first_line):
-            is_gold_header = any(clr in ('DCCC67', 'DCCD74') for _, clr, _, _ in sh['non_empty'][0]['runs'])
-            if is_gold_header or sh['y'] < 1000000 or sh['y'] > 5500000:
-                header_title = first_line
-                continue
-
         # Caixa flutuante de etiqueta de repetição (BIS, 2X, [H], [M], etc.)
-        if len(sh['non_empty']) == 1 and LABEL_RE.match(joined) and sh['cx'] < 3200000:
+        if len(sh['non_empty']) == 1 and LABEL_RE.match(joined) and sh['cx'] < 3500000:
             rep_labels.append(sh)
             continue
 
         if sh['non_empty']:
-            lyric_shapes.append(sh)
+            candidates.append(sh)
+
+    lyric_shapes = []
+    for sh in candidates:
+        joined = sh['joined']
+        is_gold_yellow = any(
+            clr in ('DCCC67', 'DCCD74', 'FFFF00', 'FFFF66', 'FFC000')
+            for p in sh['non_empty'] for _, clr, _, _ in p['runs']
+        )
+
+        # Barra de título numerada
+        if len(sh['non_empty']) <= 2 and TITLE_NUM_RE.match(joined):
+            if is_gold_yellow or sh['y'] < 1150000 or sh['y'] > 5500000:
+                header_title = joined
+                continue
+
+        # Caixa separada de título não numerado no topo (ex: Louvores Avulsos) ou rodapé dourado
+        if len(candidates) >= 2 and len(sh['non_empty']) <= 2 and not LITURGICAL_LINE_RE.match(joined):
+            is_top_hdr = (sh['y'] < 1150000 and sh['cy'] < 1600000)
+            is_bot_hdr = (sh['y'] > 5500000 and sh['cy'] < 1300000 and is_gold_yellow)
+            if is_top_hdr or is_bot_hdr:
+                if not header_title:
+                    header_title = joined
+                continue
+
+        lyric_shapes.append(sh)
 
     # Caso algum hino tenha título na primeira linha da própria caixa principal
     if not lyric_shapes:

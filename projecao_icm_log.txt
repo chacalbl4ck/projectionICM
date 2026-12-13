@@ -164,3 +164,20 @@
 [2026-12-13T18:41:29.3416856Z] [INFO] [CLIENT:VIEW:LIFECYCLE] Página inicializada (VIEW) | http://localhost:3000/view.html
 [2026-12-13T18:41:29.9908886Z] [INFO] [CLIENT:VIEW:LIFECYCLE] Página inicializada (VIEW) | http://localhost:3000/view.html
 [2026-12-13T18:41:53.6547422Z] [INFO] [CLIENT:OBS:LIFECYCLE] Página inicializada (OBS) | http://localhost:3000/obs.html
+[2026-12-13T18:53:31.7012469Z] [INFO] [SERVER] Servidor desktop v3.0 iniciado | porta=3000, pinEnabled=True, webRoot=C:\Users\Caio\Desktop\projeçãoicm\projectionICMv2\
+[2026-12-13T18:53:32.8005415Z] [INFO] [CLIENT:INDEX:LIFECYCLE] Página inicializada (INDEX) | http://localhost:3000/index.html
+[2026-12-13T18:53:32.8250540Z] [INFO] [CLIENT:VIEW:LIFECYCLE] Página inicializada (VIEW) | http://localhost:3000/view.html
+[2026-12-13T18:53:33.4506062Z] [INFO] [CLIENT:VIEW:LIFECYCLE] Página inicializada (VIEW) | http://localhost:3000/view.html
+[2026-12-13T19:03:50.4162026Z] [INFO] [SERVER] Servidor desktop v3.0 iniciado | porta=3000, pinEnabled=True, webRoot=C:\Users\Caio\Desktop\projeçãoicm\projectionICMv2\
+[2026-12-13T19:03:52.5716670Z] [INFO] [CLIENT:INDEX:LIFECYCLE] Página inicializada (INDEX) | http://localhost:3000/index.html
+[2026-12-13T19:03:53.2051976Z] [INFO] [CLIENT:VIEW:LIFECYCLE] Página inicializada (VIEW) | http://localhost:3000/view.html
+[2026-12-13T19:05:00.8356818Z] [INFO] [PPTX] Compilação importada para usuário | total=521, startSlide=5, anim=False
+[2026-12-13T19:16:01.3866666Z] [INFO] [SERVER] Servidor desktop v3.0 iniciado | porta=3000, pinEnabled=True, webRoot=C:\Users\Caio\Desktop\projeçãoicm\projectionICMv2\
+[2026-12-13T19:16:02.6255120Z] [INFO] [CLIENT:VIEW:LIFECYCLE] Página inicializada (VIEW) | http://localhost:3000/view.html
+[2026-12-13T19:16:02.6275119Z] [INFO] [CLIENT:INDEX:LIFECYCLE] Página inicializada (INDEX) | http://localhost:3000/index.html
+[2026-12-13T19:16:24.5249265Z] [WARN] [CLIENT:INDEX] Louvor órfão ou inválido ignorado na fila de projeção: | {"id":4,"folderId":3,"type":"s"}
+[2026-12-13T19:17:02.3612612Z] [INFO] [PPTX] Compilação importada para usuário | total=521, startSlide=5, anim=False
+[2026-12-13T19:17:39.5205486Z] [WARN] [CLIENT:INDEX] Louvor órfão ou inválido ignorado na fila de projeção: | {"id":3,"folderId":3,"type":"s"}
+[2026-12-13T19:17:40.4372919Z] [WARN] [CLIENT:INDEX] Conexão SSE do host (/api/events?role=host) interrompida; aguardando reconexão.
+[2026-12-13T19:17:41.5338711Z] [INFO] [CLIENT:INDEX:LIFECYCLE] Página inicializada (INDEX) | http://localhost:3000/index.html
+[2026-12-13T19:17:41.5431127Z] [INFO] [CLIENT:VIEW:LIFECYCLE] Página inicializada (VIEW) | http://localhost:3000/view.html
