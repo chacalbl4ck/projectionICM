@@ -62,19 +62,34 @@ jobs:
             if ($errs) { Write-Error "Erros no self-test: $errs" }
           }
 
-      - name: Gerar Checksum SHA-256
+      - name: Empacotar Aplicativo + Pasta data/ (Databases) e Gerar Checksums
         shell: powershell
         run: |
-          $hash = (Get-FileHash ProjecaoICM.exe -Algorithm SHA256).Hash
-          "$hash  ProjecaoICM.exe" | Out-File -Encoding utf8 SHA256SUMS.txt
-          Write-Host "Checksum SHA-256: $hash"
+          if (Test-Path "dist") { Remove-Item -Recurse -Force "dist" }
+          New-Item -ItemType Directory -Force -Path "dist\ProjecaoICM\data" | Out-Null
+          Copy-Item "ProjecaoICM.exe" "dist\ProjecaoICM\ProjecaoICM.exe"
+          Copy-Item "README.md" "dist\ProjecaoICM\README.md" -ErrorAction SilentlyContinue
+          Copy-Item "data\coletanea.db" "dist\ProjecaoICM\data\coletanea.db"
+          Get-ChildItem "data\cias_part*.db" -ErrorAction SilentlyContinue | ForEach-Object {
+            Copy-Item $_.FullName (Join-Path "dist\ProjecaoICM\data" $_.Name)
+          }
+          if (Test-Path "ProjecaoICM-Windows.zip") { Remove-Item -Force "ProjecaoICM-Windows.zip" }
+          Compress-Archive -Path "dist\ProjecaoICM\*" -DestinationPath "ProjecaoICM-Windows.zip" -CompressionLevel Optimal -Force
+          $sums = @()
+          $sums += ((Get-FileHash "ProjecaoICM-Windows.zip" -Algorithm SHA256).Hash + "  ProjecaoICM-Windows.zip")
+          $sums += ((Get-FileHash "dist\ProjecaoICM\ProjecaoICM.exe" -Algorithm SHA256).Hash + "  ProjecaoICM.exe")
+          Get-ChildItem "dist\ProjecaoICM\data\*.db" | Sort-Object Name | ForEach-Object {
+            $sums += ((Get-FileHash $_.FullName -Algorithm SHA256).Hash + "  data/" + $_.Name)
+          }
+          $sums | Out-File -Encoding utf8 SHA256SUMS.txt
+          Get-Content SHA256SUMS.txt
 
       - name: Upload dos Artefatos de Build
         uses: actions/upload-artifact@v4
         with:
           name: ProjecaoICM-Windows
           path: |
-            ProjecaoICM.exe
+            ProjecaoICM-Windows.zip
             SHA256SUMS.txt
           retention-days: 30
 
@@ -113,7 +128,7 @@ jobs:
           tag_name: ${{ steps.get_version.outputs.tag }}
           name: "Projeção ICM ${{ steps.get_version.outputs.tag }}"
           files: |
-            ProjecaoICM.exe
+            ProjecaoICM-Windows.zip
             SHA256SUMS.txt
           generate_release_notes: true
           draft: false

@@ -1174,6 +1174,53 @@ runTest('Storage HymnDB, Editor Estruturado e Merge de Atualizações em C#/Node
   assert(srvCode.includes('/api/db/catalog') && srvCode.includes('/api/db/hymn') && srvCode.includes('/api/db/import-pptx'), 'server.js deve expor API /api/db/* incluindo import-pptx');
 });
 
+// 20. Validação da Coletânea CIAs Animada (Rich Canvas + Companion cias.db)
+console.log('\n20) Validação da Coletânea CIAs Animada e Banco Complementar (cias.db):');
+
+runTest('Suporte a Slides Rich Animados, /api/db/asset e Exclusão de cias.db do Bundle EXE', () => {
+  const storageMod = require(path.join(root, 'js', 'modules', 'storage.js'));
+  const richHtml = '<div class="rich-slide-canvas"><img class="rich-el icm-anim-fadeIn" src="/api/db/asset?hash=deadbeef"/></div>';
+  const kept = storageMod.construirHtmlSlideEstruturado({
+    role: 'rich',
+    rawText: 'CRISTO É A ALEGRIA',
+    renderedHtml: richHtml
+  });
+  assert.strictEqual(kept, richHtml, 'construirHtmlSlideEstruturado deve preservar HTML gráfico de slides rich');
+
+  const viewCss = fs.readFileSync(path.join(root, 'css', 'view.css'), 'utf8');
+  assert(viewCss.includes('rich-cia-section') && viewCss.includes('max-width: none !important') && viewCss.includes('@keyframes icmFadeIn') && viewCss.includes('@keyframes icmMotionPath'), 'view.css deve conter classes, reset max-width:none e keyframes rich-cia-section');
+
+  const viewHtml = fs.readFileSync(path.join(root, 'view.html'), 'utf8');
+  assert(viewHtml.includes('rich-cia-section') && viewHtml.includes('data-rich-slide') && viewHtml.includes('syncRevealRichMargin'), 'view.html deve preservar layout absoluto 16:9 edge-to-edge de slides rich');
+
+  const obsHtml = fs.readFileSync(path.join(root, 'obs.html'), 'utf8');
+  assert(obsHtml.includes('rich-lyrics-meta') && obsHtml.includes('metaDecoder'), 'obs.html deve extrair e normalizar texto de .rich-lyrics-meta sem exibir <br> literal');
+
+  const projJs = fs.readFileSync(path.join(root, 'js', 'modules', 'projection.js'), 'utf8');
+  assert(projJs.includes('rich-cia-section') && projJs.includes('rich-slide-canvas'), 'projection.js deve emitir rich-cia-section na projeção ao vivo');
+
+  const editorJs = fs.readFileSync(path.join(root, 'js', 'modules', 'hymn_editor.js'), 'utf8');
+  assert(editorJs.includes("slide.role === 'rich'") && editorJs.includes("slideItem.role === 'rich'"), 'hymn_editor.js deve proteger slides rich de sobrescrita');
+
+  const csCode = fs.readFileSync(path.join(root, 'desktop', 'ProjecaoICM.cs'), 'utf8');
+  assert(csCode.includes('/api/db/asset') && csCode.includes('ResolveCiasDbPaths') && csCode.includes('ResolveUserDbPaths') && csCode.includes('DefaultUserDbMaxBytes') && csCode.includes('TryGetMediaAsset'), 'ProjecaoICM.cs deve suportar multi-DB (cias_part* e user_* até 80MB) e /api/db/asset');
+
+  const srvCode = fs.readFileSync(path.join(root, 'server.js'), 'utf8');
+  assert(srvCode.includes('/api/db/asset') && srvCode.includes('user_') && srvCode.includes("baseName.endsWith('.db')"), 'server.js deve expor /api/db/asset e proteger todos os arquivos .db');
+
+  const dbCli = fs.readFileSync(path.join(root, 'tools', 'db_cli.py'), 'utf8');
+  assert(dbCli.includes('resolve_cias_db_paths') && dbCli.includes('open_writable_user_shard') && dbCli.includes('get_media_asset'), 'db_cli.py deve consultar multi-DB e rotacionar user_*.db aos 80MB');
+
+  const compJs = fs.readFileSync(path.join(root, 'desktop', 'Compilar_Exe.js'), 'utf8');
+  assert(compJs.includes('rel.EndsWith(".db"'), 'Compilar_Exe.js deve manter todos os .db fora de app_bundle.zip (na pasta data/)');
+
+  const wfCode = fs.readFileSync(path.join(root, '.github', 'workflows', 'build-and-release.yml'), 'utf8');
+  assert(wfCode.includes('ProjecaoICM-Windows.zip') && wfCode.includes('Compress-Archive'), 'Workflow GitHub deve empacotar EXE + data/*.db em ProjecaoICM-Windows.zip');
+
+  const gitignore = fs.readFileSync(path.join(root, '.gitignore'), 'utf8');
+  assert(gitignore.includes('data/user_*.db') && gitignore.includes('LOUVORES CIAS/'), '.gitignore deve ignorar data/user_*.db e LOUVORES CIAS/');
+});
+
 console.log('\n==================================================');
 if (failures === 0) {
   console.log('✅ \x1b[32mTODOS OS TESTES PASSARAM COM SUCESSO!\x1b[0m');

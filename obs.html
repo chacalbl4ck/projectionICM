@@ -296,6 +296,34 @@
 
         sections.forEach(function(sec, idx) {
           var state = sec.getAttribute('data-state') || "";
+          var richMeta = sec.querySelector('.rich-lyrics-meta');
+          if (sec.classList.contains('rich-cia-section') || sec.getAttribute('data-rich-slide') === 'true' || richMeta) {
+            var richTitle = sec.getAttribute('data-song-title') || currentSongTitle || "Coletânea CIAs";
+            if (sec.getAttribute('data-song-title')) currentSongTitle = richTitle;
+            var metaHtmlRaw = richMeta ? richMeta.innerHTML : "";
+            var preLines = metaHtmlRaw
+              .replace(/&lt;\s*br\s*\/?\s*&gt;/gi, '\n')
+              .replace(/<\s*br\s*\/?>/gi, '\n')
+              .replace(/<\s*\/?(div|p|li)\b[^>]*>/gi, '\n');
+            var metaDecoder = document.createElement('div');
+            metaDecoder.innerHTML = preLines;
+            var decodedText = (metaDecoder.textContent || metaDecoder.innerText || "").replace(/\r\n?/g, '\n');
+            var safeLines = decodedText
+              .split('\n')
+              .map(function(l) { return l.replace(/\s+/g, ' ').trim(); })
+              .filter(function(l) { return l.length > 0; })
+              .map(function(l) {
+                return l.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+              });
+            parsedSlides.push({
+              index: idx,
+              type: 'song',
+              title: richTitle,
+              content: safeLines.join('<br>'),
+              isDefault: false
+            });
+            return;
+          }
           var textDiv = sec.querySelector('.verse-text') || sec.querySelector('div[style*="font-size"]') || sec.querySelector('.verse-container');
           var scriptureP = sec.querySelector('p');
           var warningTable = sec.querySelector('.warning-table');

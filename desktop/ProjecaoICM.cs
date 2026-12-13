@@ -295,6 +295,7 @@ namespace ProjecaoICMDesktop
             if (string.IsNullOrEmpty(norm) || norm.Contains("..")) return true;
             string lower = norm.ToLowerInvariant();
             if (lower == "data/data.json") return true;
+            if (lower == "data/cias.db" || Regex.IsMatch(lower, @"^data/user_\d+\.db$")) return true;
             if (lower == "data/coletanea.db") return false; // tratado via MergeIncomingDatabase com preservação de edições do usuário
             if (lower == "projecao_icm_log.txt") return true;
             if (lower == ".update_version.json") return true;
@@ -501,6 +502,7 @@ namespace ProjecaoICMDesktop
         public const int SQLITE_OK = 0;
         public const int SQLITE_ROW = 100;
         public const int SQLITE_DONE = 101;
+        public const int SQLITE_OPEN_READONLY = 0x00000001;
         public const int SQLITE_OPEN_READWRITE = 0x00000002;
         public const int SQLITE_OPEN_CREATE = 0x00000004;
 
@@ -553,6 +555,9 @@ namespace ProjecaoICMDesktop
         public static extern int sqlite3_column_bytes(IntPtr stmt, int col);
 
         [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Winapi)]
+        public static extern IntPtr sqlite3_column_blob(IntPtr stmt, int col);
+
+        [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Winapi)]
         public static extern void sqlite3_free(IntPtr ptr);
 
         public static IntPtr AllocUtf8(string s)
@@ -585,6 +590,17 @@ namespace ProjecaoICMDesktop
             return Encoding.UTF8.GetString(buf);
         }
 
+        public static byte[] ReadBlobColumn(IntPtr stmt, int col)
+        {
+            int n = sqlite3_column_bytes(stmt, col);
+            if (n <= 0) return new byte[0];
+            IntPtr p = sqlite3_column_blob(stmt, col);
+            if (p == IntPtr.Zero) return new byte[0];
+            byte[] buf = new byte[n];
+            Marshal.Copy(p, buf, 0, n);
+            return buf;
+        }
+
         public static string ReadUtf8Ptr(IntPtr p)
         {
             if (p == IntPtr.Zero) return "";
@@ -599,16 +615,321 @@ namespace ProjecaoICMDesktop
 
     public class SqliteHymnRepository
     {
+        public static string ForceDataDirForTests = null;
+        public const long DefaultUserDbMaxBytes = 80L * 1024L * 1024L;
+        private readonly string _webRoot;
+        private readonly string _dataDir;
         private readonly string _dbPath;
         private readonly object _dbSync = new object();
+        private long _userDbMaxBytes = DefaultUserDbMaxBytes;
 
         public SqliteHymnRepository(string rootDir)
         {
-            _dbPath = Path.Combine(Path.GetFullPath(rootDir), "data", "coletanea.db");
+            _webRoot = Path.GetFullPath(rootDir);
+            _dataDir = ResolveDataDir(_webRoot);
+            _dbPath = Path.Combine(_dataDir, "coletanea.db");
             EnsureSchema();
         }
 
         public string DbPath { get { return _dbPath; } }
+        public string DataDir { get { return _dataDir; } }
+        public long UserDbMaxBytes { get { return _userDbMaxBytes; } set { if (value > 0) _userDbMaxBytes = value; } }
+
+        private static string ResolveDataDir(string webRoot)
+        {
+            if (!string.IsNullOrEmpty(ForceDataDirForTests))
+            {
+                return ForceDataDirForTests;
+            }
+            string rootData = Path.Combine(webRoot, "data");
+            try
+            {
+                if (Directory.Exists(rootData) &&
+                    (File.Exists(Path.Combine(rootData, "coletanea.db")) || Directory.GetFiles(rootData, "*.db").Length > 0))
+                {
+                    return rootData;
+                }
+            }
+            catch { }
+
+            string exeData = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "data");
+            try
+            {
+                if (Directory.Exists(exeData) && Directory.GetFiles(exeData, "*.db").Length > 0)
+                {
+                    return exeData;
+                }
+            }
+            catch { }
+
+            return rootData;
+        }
+
+        public List<string> ResolveCiasDbPaths()
+        {
+            List<string> dirs = new List<string> { _dataDir };
+            string exeData = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "data");
+            if (!string.Equals(Path.GetFullPath(exeData), Path.GetFullPath(_dataDir), StringComparison.OrdinalIgnoreCase))
+                dirs.Add(exeData);
+            string baseDir = AppDomain.CurrentDomain.BaseDirectory;
+            if (!string.Equals(Path.GetFullPath(baseDir), Path.GetFullPath(_dataDir), StringComparison.OrdinalIgnoreCase))
+                dirs.Add(baseDir);
+
+            List<string> found = new List<string>();
+            HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string dir in dirs)
+            {
+                if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) continue;
+                try
+                {
+                    string[] parts = Directory.GetFiles(dir, "cias_part*.db");
+                    Array.Sort(parts, delegate(string a, string b)
+                    {
+                        int na = ParseSuffixInt(Path.GetFileNameWithoutExtension(a), "cias_part");
+                        int nb = ParseSuffixInt(Path.GetFileNameWithoutExtension(b), "cias_part");
+                        return na != nb ? na.CompareTo(nb) : string.Compare(a, b, StringComparison.OrdinalIgnoreCase);
+                    });
+                    foreach (string p in parts)
+                    {
+                        string fp = Path.GetFullPath(p);
+                        if (seen.Add(fp)) found.Add(fp);
+                    }
+                    string mono = Path.Combine(dir, "cias.db");
+                    if (File.Exists(mono))
+                    {
+                        string fp = Path.GetFullPath(mono);
+                        if (seen.Add(fp)) found.Add(fp);
+                    }
+                }
+                catch { }
+                if (found.Count > 0) break;
+            }
+            return found;
+        }
+
+        public List<string> ResolveUserDbPaths()
+        {
+            List<KeyValuePair<int, string>> list = new List<KeyValuePair<int, string>>();
+            if (!Directory.Exists(_dataDir)) return new List<string>();
+            try
+            {
+                foreach (string f in Directory.GetFiles(_dataDir, "user_*.db"))
+                {
+                    int idx = ParseSuffixInt(Path.GetFileNameWithoutExtension(f), "user_");
+                    if (idx > 0) list.Add(new KeyValuePair<int, string>(idx, Path.GetFullPath(f)));
+                }
+                list.Sort(delegate(KeyValuePair<int, string> a, KeyValuePair<int, string> b)
+                {
+                    return a.Key.CompareTo(b.Key);
+                });
+            }
+            catch { }
+            List<string> res = new List<string>(list.Count);
+            foreach (KeyValuePair<int, string> kv in list) res.Add(kv.Value);
+            return res;
+        }
+
+        private static int ParseSuffixInt(string name, string prefix)
+        {
+            if (string.IsNullOrEmpty(name) || !name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return 0;
+            int n;
+            return int.TryParse(name.Substring(prefix.Length), out n) ? n : 0;
+        }
+
+        private IntPtr OpenOrCreateDbAt(string path)
+        {
+            string dir = Path.GetDirectoryName(path);
+            if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir)) Directory.CreateDirectory(dir);
+            IntPtr pPath = SqliteNative.AllocUtf8(path);
+            IntPtr db;
+            try
+            {
+                int rc = SqliteNative.sqlite3_open_v2(pPath, out db, SqliteNative.SQLITE_OPEN_READWRITE | SqliteNative.SQLITE_OPEN_CREATE, IntPtr.Zero);
+                if (rc != SqliteNative.SQLITE_OK)
+                {
+                    string err = db != IntPtr.Zero ? SqliteNative.ReadUtf8Ptr(SqliteNative.sqlite3_errmsg(db)) : ("code " + rc);
+                    if (db != IntPtr.Zero) SqliteNative.sqlite3_close_v2(db);
+                    throw new Exception("Falha ao abrir SQLite (" + path + "): " + err);
+                }
+                SqliteNative.sqlite3_busy_timeout(db, 5000);
+                try { ExecSql(db, "PRAGMA cache_size = -8000; PRAGMA temp_store = MEMORY;"); } catch { }
+                return db;
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(pPath);
+            }
+        }
+
+        private void EnsureSchemaOnDb(IntPtr db)
+        {
+            ExecSql(db,
+                "PRAGMA foreign_keys = ON;" +
+                "CREATE TABLE IF NOT EXISTS app_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);" +
+                "CREATE TABLE IF NOT EXISTS collections (" +
+                "id INTEGER PRIMARY KEY AUTOINCREMENT, slug TEXT UNIQUE NOT NULL, name TEXT NOT NULL, edition TEXT, " +
+                "is_primary INTEGER NOT NULL DEFAULT 0, sort_order INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL);" +
+                "CREATE TABLE IF NOT EXISTS hymns (" +
+                "id INTEGER PRIMARY KEY AUTOINCREMENT, collection_id INTEGER NOT NULL, uid TEXT UNIQUE NOT NULL, number TEXT, " +
+                "title TEXT NOT NULL, norm_title TEXT NOT NULL, slide_count INTEGER NOT NULL DEFAULT 0, " +
+                "has_chorus INTEGER NOT NULL DEFAULT 0, has_final INTEGER NOT NULL DEFAULT 0, has_repeats INTEGER NOT NULL DEFAULT 0, " +
+                "is_custom_edited INTEGER NOT NULL DEFAULT 0, source TEXT NOT NULL DEFAULT 'system', sort_order INTEGER NOT NULL DEFAULT 0, " +
+                "updated_at TEXT NOT NULL, FOREIGN KEY (collection_id) REFERENCES collections(id) ON DELETE CASCADE);" +
+                "CREATE TABLE IF NOT EXISTS hymn_slides (" +
+                "id INTEGER PRIMARY KEY AUTOINCREMENT, hymn_id INTEGER NOT NULL, slide_index INTEGER NOT NULL, " +
+                "slide_role TEXT NOT NULL DEFAULT 'verse', slide_label TEXT, raw_text TEXT NOT NULL, " +
+                "rendered_html TEXT NOT NULL, annotations_json TEXT NOT NULL DEFAULT '[]', updated_at TEXT NOT NULL, " +
+                "FOREIGN KEY (hymn_id) REFERENCES hymns(id) ON DELETE CASCADE);" +
+                "CREATE TABLE IF NOT EXISTS collection_assets (" +
+                "id INTEGER PRIMARY KEY AUTOINCREMENT, collection_id INTEGER NOT NULL, asset_type TEXT NOT NULL, " +
+                "name TEXT NOT NULL, payload_json TEXT NOT NULL, sort_order INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL, " +
+                "FOREIGN KEY (collection_id) REFERENCES collections(id) ON DELETE CASCADE);" +
+                "CREATE INDEX IF NOT EXISTS idx_hymns_collection_order ON hymns(collection_id, sort_order);" +
+                "CREATE INDEX IF NOT EXISTS idx_hymns_norm_title ON hymns(norm_title);" +
+                "CREATE INDEX IF NOT EXISTS idx_hymns_number ON hymns(number);" +
+                "CREATE INDEX IF NOT EXISTS idx_slides_hymn_order ON hymn_slides(hymn_id, slide_index);"
+            );
+        }
+
+        private IntPtr OpenWritableUserShardDb(out int shardIndex, out string shardPath)
+        {
+            List<string> existing = ResolveUserDbPaths();
+            int nextIdx = 1;
+            string chosenPath = Path.Combine(_dataDir, "user_1.db");
+            if (existing.Count > 0)
+            {
+                string latest = existing[existing.Count - 1];
+                int latestIdx = ParseSuffixInt(Path.GetFileNameWithoutExtension(latest), "user_");
+                long sz = 0;
+                try { sz = new FileInfo(latest).Length; } catch { }
+                if (sz >= _userDbMaxBytes)
+                {
+                    nextIdx = latestIdx + 1;
+                    chosenPath = Path.Combine(_dataDir, "user_" + nextIdx + ".db");
+                }
+                else
+                {
+                    nextIdx = latestIdx;
+                    chosenPath = latest;
+                }
+            }
+            shardIndex = nextIdx;
+            shardPath = chosenPath;
+            IntPtr db = OpenOrCreateDbAt(chosenPath);
+            EnsureSchemaOnDb(db);
+            return db;
+        }
+
+        private long NextUserHymnId(IntPtr db, int shardIndex)
+        {
+            long minBase = 200000L + (long)(Math.Max(1, shardIndex) - 1) * 100000L;
+            IntPtr st = Prepare(db, "SELECT COALESCE(MAX(id), ?) FROM hymns");
+            try
+            {
+                SqliteNative.sqlite3_bind_int64(st, 1, minBase);
+                if (SqliteNative.sqlite3_step(st) == SqliteNative.SQLITE_ROW)
+                {
+                    long cur = SqliteNative.sqlite3_column_int64(st, 0);
+                    return (cur < minBase ? minBase : cur) + 1L;
+                }
+            }
+            finally { SqliteNative.sqlite3_finalize(st); }
+            return minBase + 1L;
+        }
+
+        private string FindOwnerDbPath(long hymnId, string uid)
+        {
+            List<string> candidates = new List<string>();
+            if (hymnId >= 200000 || (!string.IsNullOrEmpty(uid) && uid.StartsWith("user:", StringComparison.OrdinalIgnoreCase)))
+            {
+                candidates.AddRange(ResolveUserDbPaths());
+                candidates.Add(_dbPath);
+                candidates.AddRange(ResolveCiasDbPaths());
+            }
+            else if (hymnId >= 100000 || (!string.IsNullOrEmpty(uid) && uid.StartsWith("cia-", StringComparison.OrdinalIgnoreCase)))
+            {
+                candidates.AddRange(ResolveCiasDbPaths());
+                candidates.AddRange(ResolveUserDbPaths());
+                candidates.Add(_dbPath);
+            }
+            else
+            {
+                candidates.Add(_dbPath);
+                candidates.AddRange(ResolveUserDbPaths());
+                candidates.AddRange(ResolveCiasDbPaths());
+            }
+
+            foreach (string cand in candidates)
+            {
+                if (string.IsNullOrEmpty(cand) || !File.Exists(cand)) continue;
+                IntPtr db = OpenReadOnlyDb(cand);
+                if (db == IntPtr.Zero) continue;
+                List<IntPtr> allocs = new List<IntPtr>();
+                try
+                {
+                    string sql = hymnId > 0 ? "SELECT 1 FROM hymns WHERE id = ? LIMIT 1" : "SELECT 1 FROM hymns WHERE uid = ? LIMIT 1";
+                    IntPtr st = Prepare(db, sql);
+                    try
+                    {
+                        if (hymnId > 0) SqliteNative.sqlite3_bind_int64(st, 1, hymnId);
+                        else BindUtf8(st, 1, uid ?? "", allocs);
+                        if (SqliteNative.sqlite3_step(st) == SqliteNative.SQLITE_ROW) return cand;
+                    }
+                    finally { SqliteNative.sqlite3_finalize(st); }
+                }
+                catch { }
+                finally
+                {
+                    foreach (IntPtr p in allocs) Marshal.FreeHGlobal(p);
+                    SqliteNative.sqlite3_close_v2(db);
+                }
+            }
+            return null;
+        }
+
+        private IntPtr OpenReadOnlyDb(string path)
+        {
+            IntPtr pPath = SqliteNative.AllocUtf8(path);
+            IntPtr db;
+            try
+            {
+                int rc = SqliteNative.sqlite3_open_v2(pPath, out db, SqliteNative.SQLITE_OPEN_READONLY, IntPtr.Zero);
+                if (rc != SqliteNative.SQLITE_OK)
+                {
+                    if (db != IntPtr.Zero) SqliteNative.sqlite3_close_v2(db);
+                    return IntPtr.Zero;
+                }
+                SqliteNative.sqlite3_busy_timeout(db, 3000);
+                try { ExecSql(db, "PRAGMA cache_size = -4000; PRAGMA temp_store = MEMORY;"); } catch { }
+                return db;
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(pPath);
+            }
+        }
+
+        private IntPtr OpenWritableDb(string path)
+        {
+            IntPtr pPath = SqliteNative.AllocUtf8(path);
+            IntPtr db;
+            try
+            {
+                int rc = SqliteNative.sqlite3_open_v2(pPath, out db, SqliteNative.SQLITE_OPEN_READWRITE, IntPtr.Zero);
+                if (rc != SqliteNative.SQLITE_OK)
+                {
+                    if (db != IntPtr.Zero) SqliteNative.sqlite3_close_v2(db);
+                    return IntPtr.Zero;
+                }
+                SqliteNative.sqlite3_busy_timeout(db, 5000);
+                try { ExecSql(db, "PRAGMA cache_size = -4000; PRAGMA temp_store = MEMORY;"); } catch { }
+                return db;
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(pPath);
+            }
+        }
 
         private IntPtr OpenDb()
         {
@@ -896,6 +1217,26 @@ namespace ProjecaoICMDesktop
                     }
                     finally { SqliteNative.sqlite3_finalize(stAst); }
 
+                    List<string> extraDbs = new List<string>();
+                    extraDbs.AddRange(ResolveCiasDbPaths());
+                    extraDbs.AddRange(ResolveUserDbPaths());
+                    foreach (string extraPath in extraDbs)
+                    {
+                        IntPtr extraDb = OpenReadOnlyDb(extraPath);
+                        if (extraDb != IntPtr.Zero)
+                        {
+                            try
+                            {
+                                AppendCatalogFromDb(extraDb, js, collections, colMap, includeSlides);
+                            }
+                            catch { }
+                            finally
+                            {
+                                SqliteNative.sqlite3_close_v2(extraDb);
+                            }
+                        }
+                    }
+
                     return new Dictionary<string, object>
                     {
                         { "ok", true },
@@ -912,80 +1253,229 @@ namespace ProjecaoICMDesktop
             }
         }
 
+        private static void AppendCatalogFromDb(IntPtr db, JavaScriptSerializer js, List<Dictionary<string, object>> collections, Dictionary<long, Dictionary<string, object>> colMap, bool includeSlides)
+        {
+            Dictionary<long, Dictionary<string, object>> hymnMap = new Dictionary<long, Dictionary<string, object>>();
+            IntPtr stCol = Prepare(db, "SELECT id, slug, name, edition, is_primary, sort_order FROM collections ORDER BY sort_order ASC, id ASC");
+            try
+            {
+                while (SqliteNative.sqlite3_step(stCol) == SqliteNative.SQLITE_ROW)
+                {
+                    long cid = SqliteNative.sqlite3_column_int64(stCol, 0);
+                    if (colMap.ContainsKey(cid)) continue;
+                    Dictionary<string, object> cObj = new Dictionary<string, object>
+                    {
+                        { "id", cid },
+                        { "slug", SqliteNative.ReadUtf8Column(stCol, 1) },
+                        { "name", SqliteNative.ReadUtf8Column(stCol, 2) },
+                        { "edition", SqliteNative.ReadUtf8Column(stCol, 3) },
+                        { "isPrimary", SqliteNative.sqlite3_column_int(stCol, 4) != 0 },
+                        { "sortOrder", SqliteNative.sqlite3_column_int(stCol, 5) },
+                        { "songs", new List<Dictionary<string, object>>() },
+                        { "media", new List<object>() },
+                        { "warnings", new List<object>() }
+                    };
+                    collections.Add(cObj);
+                    colMap[cid] = cObj;
+                }
+            }
+            finally { SqliteNative.sqlite3_finalize(stCol); }
+
+            IntPtr stHymn = Prepare(db, "SELECT id, collection_id, uid, number, title, slide_count, has_chorus, has_final, has_repeats, is_custom_edited, source FROM hymns ORDER BY collection_id ASC, sort_order ASC, id ASC");
+            try
+            {
+                while (SqliteNative.sqlite3_step(stHymn) == SqliteNative.SQLITE_ROW)
+                {
+                    long hid = SqliteNative.sqlite3_column_int64(stHymn, 0);
+                    long cid = SqliteNative.sqlite3_column_int64(stHymn, 1);
+                    Dictionary<string, object> colObj;
+                    if (!colMap.TryGetValue(cid, out colObj)) continue;
+                    Dictionary<string, object> hObj = new Dictionary<string, object>
+                    {
+                        { "id", hid },
+                        { "collectionId", cid },
+                        { "uid", SqliteNative.ReadUtf8Column(stHymn, 2) },
+                        { "number", SqliteNative.ReadUtf8Column(stHymn, 3) },
+                        { "title", SqliteNative.ReadUtf8Column(stHymn, 4) },
+                        { "slideCount", SqliteNative.sqlite3_column_int(stHymn, 5) },
+                        { "hasChorus", SqliteNative.sqlite3_column_int(stHymn, 6) != 0 },
+                        { "hasFinal", SqliteNative.sqlite3_column_int(stHymn, 7) != 0 },
+                        { "hasRepeats", SqliteNative.sqlite3_column_int(stHymn, 8) != 0 },
+                        { "isCustomEdited", SqliteNative.sqlite3_column_int(stHymn, 9) != 0 },
+                        { "source", SqliteNative.ReadUtf8Column(stHymn, 10) }
+                    };
+                    if (includeSlides)
+                    {
+                        hObj["slides"] = new List<Dictionary<string, object>>();
+                        hymnMap[hid] = hObj;
+                    }
+                    ((List<Dictionary<string, object>>)colObj["songs"]).Add(hObj);
+                }
+            }
+            finally { SqliteNative.sqlite3_finalize(stHymn); }
+
+            if (includeSlides)
+            {
+                IntPtr stSl = Prepare(db, "SELECT hymn_id, slide_index, slide_role, slide_label, raw_text, rendered_html, annotations_json FROM hymn_slides ORDER BY hymn_id ASC, slide_index ASC");
+                try
+                {
+                    while (SqliteNative.sqlite3_step(stSl) == SqliteNative.SQLITE_ROW)
+                    {
+                        long hid = SqliteNative.sqlite3_column_int64(stSl, 0);
+                        Dictionary<string, object> hObj;
+                        if (!hymnMap.TryGetValue(hid, out hObj)) continue;
+                        string annsRaw = SqliteNative.ReadUtf8Column(stSl, 6);
+                        object annsParsed;
+                        try { annsParsed = js.Deserialize<object>(string.IsNullOrEmpty(annsRaw) ? "[]" : annsRaw); }
+                        catch { annsParsed = new object[0]; }
+                        ((List<Dictionary<string, object>>)hObj["slides"]).Add(new Dictionary<string, object>
+                        {
+                            { "slideIndex", SqliteNative.sqlite3_column_int(stSl, 1) },
+                            { "role", SqliteNative.ReadUtf8Column(stSl, 2) },
+                            { "label", SqliteNative.ReadUtf8Column(stSl, 3) },
+                            { "rawText", SqliteNative.ReadUtf8Column(stSl, 4) },
+                            { "renderedHtml", SqliteNative.ReadUtf8Column(stSl, 5) },
+                            { "annotations", annsParsed }
+                        });
+                    }
+                }
+                finally { SqliteNative.sqlite3_finalize(stSl); }
+            }
+        }
+
+        private static Dictionary<string, object> ReadHymnFromDb(IntPtr db, long hymnId, string uid, JavaScriptSerializer js)
+        {
+            List<IntPtr> allocs = new List<IntPtr>();
+            try
+            {
+                string sql = hymnId > 0
+                    ? "SELECT id, collection_id, uid, number, title, slide_count, has_chorus, has_final, has_repeats, is_custom_edited, source FROM hymns WHERE id = ? LIMIT 1"
+                    : "SELECT id, collection_id, uid, number, title, slide_count, has_chorus, has_final, has_repeats, is_custom_edited, source FROM hymns WHERE uid = ? LIMIT 1";
+                IntPtr st = Prepare(db, sql);
+                Dictionary<string, object> hObj = null;
+                long resolvedId = 0;
+                try
+                {
+                    if (hymnId > 0) SqliteNative.sqlite3_bind_int64(st, 1, hymnId);
+                    else BindUtf8(st, 1, uid ?? "", allocs);
+
+                    if (SqliteNative.sqlite3_step(st) == SqliteNative.SQLITE_ROW)
+                    {
+                        resolvedId = SqliteNative.sqlite3_column_int64(st, 0);
+                        hObj = new Dictionary<string, object>
+                        {
+                            { "id", resolvedId },
+                            { "collectionId", SqliteNative.sqlite3_column_int64(st, 1) },
+                            { "uid", SqliteNative.ReadUtf8Column(st, 2) },
+                            { "number", SqliteNative.ReadUtf8Column(st, 3) },
+                            { "title", SqliteNative.ReadUtf8Column(st, 4) },
+                            { "slideCount", SqliteNative.sqlite3_column_int(st, 5) },
+                            { "hasChorus", SqliteNative.sqlite3_column_int(st, 6) != 0 },
+                            { "hasFinal", SqliteNative.sqlite3_column_int(st, 7) != 0 },
+                            { "hasRepeats", SqliteNative.sqlite3_column_int(st, 8) != 0 },
+                            { "isCustomEdited", SqliteNative.sqlite3_column_int(st, 9) != 0 },
+                            { "source", SqliteNative.ReadUtf8Column(st, 10) }
+                        };
+                    }
+                }
+                finally { SqliteNative.sqlite3_finalize(st); }
+
+                if (hObj == null) return null;
+
+                List<Dictionary<string, object>> slides = new List<Dictionary<string, object>>();
+                IntPtr stSl = Prepare(db, "SELECT id, slide_index, slide_role, slide_label, raw_text, rendered_html, annotations_json FROM hymn_slides WHERE hymn_id = ? ORDER BY slide_index ASC");
+                try
+                {
+                    SqliteNative.sqlite3_bind_int64(stSl, 1, resolvedId);
+                    while (SqliteNative.sqlite3_step(stSl) == SqliteNative.SQLITE_ROW)
+                    {
+                        string annsRaw = SqliteNative.ReadUtf8Column(stSl, 6);
+                        object annsParsed;
+                        try { annsParsed = js.Deserialize<object>(string.IsNullOrEmpty(annsRaw) ? "[]" : annsRaw); }
+                        catch { annsParsed = new object[0]; }
+                        slides.Add(new Dictionary<string, object>
+                        {
+                            { "id", SqliteNative.sqlite3_column_int64(stSl, 0) },
+                            { "slideIndex", SqliteNative.sqlite3_column_int(stSl, 1) },
+                            { "role", SqliteNative.ReadUtf8Column(stSl, 2) },
+                            { "label", SqliteNative.ReadUtf8Column(stSl, 3) },
+                            { "rawText", SqliteNative.ReadUtf8Column(stSl, 4) },
+                            { "renderedHtml", SqliteNative.ReadUtf8Column(stSl, 5) },
+                            { "annotations", annsParsed }
+                        });
+                    }
+                }
+                finally { SqliteNative.sqlite3_finalize(stSl); }
+
+                hObj["slides"] = slides;
+                return hObj;
+            }
+            finally
+            {
+                foreach (IntPtr p in allocs) Marshal.FreeHGlobal(p);
+            }
+        }
+
+        public bool TryGetMediaAsset(string hash, out string mimeType, out byte[] data)
+        {
+            mimeType = "application/octet-stream";
+            data = null;
+            if (string.IsNullOrEmpty(hash) || !Regex.IsMatch(hash, "^[a-fA-F0-9]{16,64}$"))
+                return false;
+            string cleanHash = hash.ToLowerInvariant();
+            List<string> paths = ResolveCiasDbPaths();
+            if (paths.Count == 0) return false;
+
+            lock (_dbSync)
+            {
+                foreach (string ciasPath in paths)
+                {
+                    IntPtr db = OpenReadOnlyDb(ciasPath);
+                    if (db == IntPtr.Zero) continue;
+                    List<IntPtr> allocs = new List<IntPtr>();
+                    try
+                    {
+                        IntPtr st = Prepare(db, "SELECT mime_type, data FROM media_assets WHERE hash = ? LIMIT 1");
+                        try
+                        {
+                            BindUtf8(st, 1, cleanHash, allocs);
+                            if (SqliteNative.sqlite3_step(st) == SqliteNative.SQLITE_ROW)
+                            {
+                                string mt = SqliteNative.ReadUtf8Column(st, 0);
+                                if (!string.IsNullOrEmpty(mt)) mimeType = mt;
+                                data = SqliteNative.ReadBlobColumn(st, 1);
+                                if (data != null && data.Length > 0) return true;
+                            }
+                        }
+                        finally { SqliteNative.sqlite3_finalize(st); }
+                    }
+                    catch { }
+                    finally
+                    {
+                        foreach (IntPtr p in allocs) Marshal.FreeHGlobal(p);
+                        SqliteNative.sqlite3_close_v2(db);
+                    }
+                }
+            }
+            return false;
+        }
+
         public Dictionary<string, object> GetHymn(long hymnId, string uid)
         {
             lock (_dbSync)
             {
-                IntPtr db = OpenDb();
                 JavaScriptSerializer js = CreateSerializer();
-                List<IntPtr> allocs = new List<IntPtr>();
+                string owner = FindOwnerDbPath(hymnId, uid);
+                if (string.IsNullOrEmpty(owner)) return null;
+                IntPtr db = OpenReadOnlyDb(owner);
+                if (db == IntPtr.Zero) return null;
                 try
                 {
-                    string sql = hymnId > 0
-                        ? "SELECT id, collection_id, uid, number, title, slide_count, has_chorus, has_final, has_repeats, is_custom_edited, source FROM hymns WHERE id = ? LIMIT 1"
-                        : "SELECT id, collection_id, uid, number, title, slide_count, has_chorus, has_final, has_repeats, is_custom_edited, source FROM hymns WHERE uid = ? LIMIT 1";
-                    IntPtr st = Prepare(db, sql);
-                    Dictionary<string, object> hObj = null;
-                    long resolvedId = 0;
-                    try
-                    {
-                        if (hymnId > 0) SqliteNative.sqlite3_bind_int64(st, 1, hymnId);
-                        else BindUtf8(st, 1, uid ?? "", allocs);
-
-                        if (SqliteNative.sqlite3_step(st) == SqliteNative.SQLITE_ROW)
-                        {
-                            resolvedId = SqliteNative.sqlite3_column_int64(st, 0);
-                            hObj = new Dictionary<string, object>
-                            {
-                                { "id", resolvedId },
-                                { "collectionId", SqliteNative.sqlite3_column_int64(st, 1) },
-                                { "uid", SqliteNative.ReadUtf8Column(st, 2) },
-                                { "number", SqliteNative.ReadUtf8Column(st, 3) },
-                                { "title", SqliteNative.ReadUtf8Column(st, 4) },
-                                { "slideCount", SqliteNative.sqlite3_column_int(st, 5) },
-                                { "hasChorus", SqliteNative.sqlite3_column_int(st, 6) != 0 },
-                                { "hasFinal", SqliteNative.sqlite3_column_int(st, 7) != 0 },
-                                { "hasRepeats", SqliteNative.sqlite3_column_int(st, 8) != 0 },
-                                { "isCustomEdited", SqliteNative.sqlite3_column_int(st, 9) != 0 },
-                                { "source", SqliteNative.ReadUtf8Column(st, 10) }
-                            };
-                        }
-                    }
-                    finally { SqliteNative.sqlite3_finalize(st); }
-
-                    if (hObj == null) return null;
-
-                    List<Dictionary<string, object>> slides = new List<Dictionary<string, object>>();
-                    IntPtr stSl = Prepare(db, "SELECT id, slide_index, slide_role, slide_label, raw_text, rendered_html, annotations_json FROM hymn_slides WHERE hymn_id = ? ORDER BY slide_index ASC");
-                    try
-                    {
-                        SqliteNative.sqlite3_bind_int64(stSl, 1, resolvedId);
-                        while (SqliteNative.sqlite3_step(stSl) == SqliteNative.SQLITE_ROW)
-                        {
-                            string annsRaw = SqliteNative.ReadUtf8Column(stSl, 6);
-                            object annsParsed;
-                            try { annsParsed = js.Deserialize<object>(string.IsNullOrEmpty(annsRaw) ? "[]" : annsRaw); }
-                            catch { annsParsed = new object[0]; }
-                            slides.Add(new Dictionary<string, object>
-                            {
-                                { "id", SqliteNative.sqlite3_column_int64(stSl, 0) },
-                                { "slideIndex", SqliteNative.sqlite3_column_int(stSl, 1) },
-                                { "role", SqliteNative.ReadUtf8Column(stSl, 2) },
-                                { "label", SqliteNative.ReadUtf8Column(stSl, 3) },
-                                { "rawText", SqliteNative.ReadUtf8Column(stSl, 4) },
-                                { "renderedHtml", SqliteNative.ReadUtf8Column(stSl, 5) },
-                                { "annotations", annsParsed }
-                            });
-                        }
-                    }
-                    finally { SqliteNative.sqlite3_finalize(stSl); }
-
-                    hObj["slides"] = slides;
-                    return hObj;
+                    return ReadHymnFromDb(db, hymnId, uid, js);
                 }
+                catch { return null; }
                 finally
                 {
-                    foreach (IntPtr p in allocs) Marshal.FreeHGlobal(p);
                     SqliteNative.sqlite3_close_v2(db);
                 }
             }
@@ -1047,12 +1537,29 @@ namespace ProjecaoICMDesktop
 
             lock (_dbSync)
             {
-                IntPtr db = OpenDb();
+                IntPtr db = IntPtr.Zero;
+                int userShardIdx = 1;
+                string userShardPath = null;
+                bool isNewInsert = (reqId <= 0);
+                if (!isNewInsert)
+                {
+                    string owner = FindOwnerDbPath(reqId, uid);
+                    if (!string.IsNullOrEmpty(owner))
+                    {
+                        db = OpenOrCreateDbAt(owner);
+                        EnsureSchemaOnDb(db);
+                    }
+                }
+                if (db == IntPtr.Zero)
+                {
+                    isNewInsert = true;
+                    db = OpenWritableUserShardDb(out userShardIdx, out userShardPath);
+                }
                 List<IntPtr> allocs = new List<IntPtr>();
                 try
                 {
                     ExecSql(db, "PRAGMA foreign_keys = ON; BEGIN IMMEDIATE;");
-                    if (reqId > 0)
+                    if (!isNewInsert && reqId > 0)
                     {
                         IntPtr stUp = Prepare(db, "UPDATE hymns SET number = ?, title = ?, norm_title = ?, slide_count = ?, has_chorus = ?, has_final = ?, has_repeats = ?, is_custom_edited = CASE WHEN ? = 1 THEN 1 ELSE is_custom_edited END, updated_at = ? WHERE id = ?");
                         try
@@ -1075,22 +1582,37 @@ namespace ProjecaoICMDesktop
                     }
                     else
                     {
-                        if (colId <= 0)
+                        if (colId <= 0) colId = 2001;
+                        // Garante que a coleção alvo exista localmente dentro do shard de usuário
+                        bool hasColInShard = false;
+                        IntPtr stChkC = Prepare(db, "SELECT 1 FROM collections WHERE id = ? LIMIT 1");
+                        try
                         {
-                            IntPtr stFc = Prepare(db, "SELECT id FROM collections ORDER BY is_primary DESC, sort_order ASC LIMIT 1");
+                            SqliteNative.sqlite3_bind_int64(stChkC, 1, colId);
+                            hasColInShard = (SqliteNative.sqlite3_step(stChkC) == SqliteNative.SQLITE_ROW);
+                        }
+                        finally { SqliteNative.sqlite3_finalize(stChkC); }
+
+                        if (!hasColInShard)
+                        {
+                            string cSlug = (colId == 1 ? "coletanea-2027" : (colId == 1001 ? "coletanea-cias-animada" : "louvores-usuario-" + colId));
+                            string cName = (colId == 1 ? "Coletânea Principal (2027)" : (colId == 1001 ? "Coletânea CIAs (Animada)" : "Louvores Adicionados"));
+                            string cEd = (colId == 1 ? "2027" : (colId == 1001 ? "cias-2027" : "user"));
+                            int cPri = (colId == 1 ? 1 : 0);
+                            int cOrd = (colId == 1 ? 0 : (colId == 1001 ? 1 : 20));
+                            IntPtr stInsC = Prepare(db, "INSERT OR IGNORE INTO collections (id, slug, name, edition, is_primary, sort_order, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)");
                             try
                             {
-                                if (SqliteNative.sqlite3_step(stFc) == SqliteNative.SQLITE_ROW)
-                                    colId = SqliteNative.sqlite3_column_int64(stFc, 0);
+                                SqliteNative.sqlite3_bind_int64(stInsC, 1, colId);
+                                BindUtf8(stInsC, 2, cSlug, allocs);
+                                BindUtf8(stInsC, 3, cName, allocs);
+                                BindUtf8(stInsC, 4, cEd, allocs);
+                                SqliteNative.sqlite3_bind_int(stInsC, 5, cPri);
+                                SqliteNative.sqlite3_bind_int(stInsC, 6, cOrd);
+                                BindUtf8(stInsC, 7, now, allocs);
+                                SqliteNative.sqlite3_step(stInsC);
                             }
-                            finally { SqliteNative.sqlite3_finalize(stFc); }
-                            if (colId <= 0)
-                            {
-                                IntPtr stInsC = Prepare(db, "INSERT INTO collections (slug, name, edition, is_primary, sort_order, updated_at) VALUES ('coletanea-principal', 'Coletânea Principal', '2027', 1, 0, ?)");
-                                try { BindUtf8(stInsC, 1, now, allocs); SqliteNative.sqlite3_step(stInsC); }
-                                finally { SqliteNative.sqlite3_finalize(stInsC); }
-                                colId = SqliteNative.sqlite3_last_insert_rowid(db);
-                            }
+                            finally { SqliteNative.sqlite3_finalize(stInsC); }
                         }
 
                         if (string.IsNullOrEmpty(uid))
@@ -1106,25 +1628,27 @@ namespace ProjecaoICMDesktop
                         }
                         finally { SqliteNative.sqlite3_finalize(stOrd); }
 
-                        IntPtr stIn = Prepare(db, "INSERT INTO hymns (collection_id, uid, number, title, norm_title, slide_count, has_chorus, has_final, has_repeats, is_custom_edited, source, sort_order, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+                        long assignedId = NextUserHymnId(db, userShardIdx);
+                        IntPtr stIn = Prepare(db, "INSERT INTO hymns (id, collection_id, uid, number, title, norm_title, slide_count, has_chorus, has_final, has_repeats, is_custom_edited, source, sort_order, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
                         try
                         {
-                            SqliteNative.sqlite3_bind_int64(stIn, 1, colId);
-                            BindUtf8(stIn, 2, uid, allocs);
-                            BindUtf8(stIn, 3, number, allocs);
-                            BindUtf8(stIn, 4, title, allocs);
-                            BindUtf8(stIn, 5, normTitle, allocs);
-                            SqliteNative.sqlite3_bind_int(stIn, 6, slidesNorm.Count);
-                            SqliteNative.sqlite3_bind_int(stIn, 7, hasChorus);
-                            SqliteNative.sqlite3_bind_int(stIn, 8, hasFinal);
-                            SqliteNative.sqlite3_bind_int(stIn, 9, hasRepeats);
-                            SqliteNative.sqlite3_bind_int(stIn, 10, markCustom ? 1 : 0);
-                            BindUtf8(stIn, 11, source, allocs);
-                            SqliteNative.sqlite3_bind_int(stIn, 12, nextOrder);
-                            BindUtf8(stIn, 13, now, allocs);
+                            SqliteNative.sqlite3_bind_int64(stIn, 1, assignedId);
+                            SqliteNative.sqlite3_bind_int64(stIn, 2, colId);
+                            BindUtf8(stIn, 3, uid, allocs);
+                            BindUtf8(stIn, 4, number, allocs);
+                            BindUtf8(stIn, 5, title, allocs);
+                            BindUtf8(stIn, 6, normTitle, allocs);
+                            SqliteNative.sqlite3_bind_int(stIn, 7, slidesNorm.Count);
+                            SqliteNative.sqlite3_bind_int(stIn, 8, hasChorus);
+                            SqliteNative.sqlite3_bind_int(stIn, 9, hasFinal);
+                            SqliteNative.sqlite3_bind_int(stIn, 10, hasRepeats);
+                            SqliteNative.sqlite3_bind_int(stIn, 11, markCustom ? 1 : 0);
+                            BindUtf8(stIn, 12, source, allocs);
+                            SqliteNative.sqlite3_bind_int(stIn, 13, nextOrder);
+                            BindUtf8(stIn, 14, now, allocs);
                             int rc = SqliteNative.sqlite3_step(stIn);
                             if (rc != SqliteNative.SQLITE_DONE) throw new Exception("Erro ao inserir hino.");
-                            savedId = SqliteNative.sqlite3_last_insert_rowid(db);
+                            savedId = assignedId;
                         }
                         finally { SqliteNative.sqlite3_finalize(stIn); }
                     }
@@ -1368,7 +1892,9 @@ namespace ProjecaoICMDesktop
             if (hymnId <= 0) return false;
             lock (_dbSync)
             {
-                IntPtr db = OpenDb();
+                string owner = FindOwnerDbPath(hymnId, null);
+                if (string.IsNullOrEmpty(owner)) return false;
+                IntPtr db = OpenOrCreateDbAt(owner);
                 try
                 {
                     ExecSql(db, "PRAGMA foreign_keys = ON;");
@@ -1391,34 +1917,40 @@ namespace ProjecaoICMDesktop
             string slug = Regex.Replace(NormalizeSearchText(cleanName), @"[^a-z0-9]+", "-").Trim('-');
             if (string.IsNullOrEmpty(slug)) slug = "pasta-" + Guid.NewGuid().ToString("N").Substring(0, 6);
             string now = DateTime.UtcNow.ToString("o");
-            long newId = 0;
-            int sortOrder = 0;
+            long newId = 2001;
+            int sortOrder = 10;
 
             lock (_dbSync)
             {
-                IntPtr db = OpenDb();
+                int shardIdx;
+                string shardPath;
+                IntPtr db = OpenWritableUserShardDb(out shardIdx, out shardPath);
                 List<IntPtr> allocs = new List<IntPtr>();
                 try
                 {
-                    IntPtr stOrd = Prepare(db, "SELECT COALESCE(MAX(sort_order) + 1, 1) FROM collections");
+                    IntPtr stOrd = Prepare(db, "SELECT COALESCE(MAX(id), 2000), COALESCE(MAX(sort_order) + 1, 10) FROM collections");
                     try
                     {
                         if (SqliteNative.sqlite3_step(stOrd) == SqliteNative.SQLITE_ROW)
-                            sortOrder = SqliteNative.sqlite3_column_int(stOrd, 0);
+                        {
+                            long maxId = SqliteNative.sqlite3_column_int64(stOrd, 0);
+                            newId = (maxId < 2000 ? 2000 : maxId) + 1L;
+                            sortOrder = SqliteNative.sqlite3_column_int(stOrd, 1);
+                        }
                     }
                     finally { SqliteNative.sqlite3_finalize(stOrd); }
 
-                    string finalSlug = slug + "-" + sortOrder;
-                    IntPtr stIn = Prepare(db, "INSERT INTO collections (slug, name, edition, is_primary, sort_order, updated_at) VALUES (?, ?, ?, 0, ?, ?)");
+                    string finalSlug = slug + "-" + newId;
+                    IntPtr stIn = Prepare(db, "INSERT INTO collections (id, slug, name, edition, is_primary, sort_order, updated_at) VALUES (?, ?, ?, ?, 0, ?, ?)");
                     try
                     {
-                        BindUtf8(stIn, 1, finalSlug, allocs);
-                        BindUtf8(stIn, 2, cleanName, allocs);
-                        BindUtf8(stIn, 3, string.IsNullOrEmpty(edition) ? "user" : edition, allocs);
-                        SqliteNative.sqlite3_bind_int(stIn, 4, sortOrder);
-                        BindUtf8(stIn, 5, now, allocs);
+                        SqliteNative.sqlite3_bind_int64(stIn, 1, newId);
+                        BindUtf8(stIn, 2, finalSlug, allocs);
+                        BindUtf8(stIn, 3, cleanName, allocs);
+                        BindUtf8(stIn, 4, string.IsNullOrEmpty(edition) ? "user" : edition, allocs);
+                        SqliteNative.sqlite3_bind_int(stIn, 5, sortOrder);
+                        BindUtf8(stIn, 6, now, allocs);
                         SqliteNative.sqlite3_step(stIn);
-                        newId = SqliteNative.sqlite3_last_insert_rowid(db);
                     }
                     finally { SqliteNative.sqlite3_finalize(stIn); }
 
@@ -2714,6 +3246,34 @@ namespace ProjecaoICMDesktop
                 return;
             }
 
+            if (pathName == "/api/db/asset" && req.Method == "GET")
+            {
+                string hashStr;
+                req.Query.TryGetValue("hash", out hashStr);
+                if (string.IsNullOrEmpty(hashStr) || !Regex.IsMatch(hashStr, "^[a-fA-F0-9]{16,64}$"))
+                {
+                    SendText(stream, 400, "Hash de mídia inválido");
+                    return;
+                }
+                string mimeType;
+                byte[] blob;
+                if (!_hymnDb.TryGetMediaAsset(hashStr, out mimeType, out blob) || blob == null || blob.Length == 0)
+                {
+                    SendText(stream, 404, "Mídia não encontrada");
+                    return;
+                }
+                string head = "HTTP/1.1 200 OK\r\n" +
+                    "Content-Type: " + mimeType + "\r\n" +
+                    "Cache-Control: public, max-age=604800\r\n" +
+                    "Content-Length: " + blob.Length + "\r\n" +
+                    "Connection: close\r\n\r\n";
+                byte[] hb = Encoding.ASCII.GetBytes(head);
+                stream.Write(hb, 0, hb.Length);
+                stream.Write(blob, 0, blob.Length);
+                stream.Flush();
+                return;
+            }
+
             if (pathName == "/api/db/hymn" && req.Method == "GET")
             {
                 if (!isLocalHost && !IsRemoteAuthorized(req))
@@ -3303,6 +3863,8 @@ namespace ProjecaoICMDesktop
                 baseName == "server.js" || baseName == "iniciar_com_wifi.bat" || baseName == "server_settings.json" ||
                 baseName == "updater_config.json" || baseName == "projecao_icm_log.txt" ||
                 baseName == "coletanea.db" || baseName == "coletanea.db-wal" || baseName == "coletanea.db-shm" ||
+                baseName == "cias.db" || baseName == "cias.db-wal" || baseName == "cias.db-shm" ||
+                ext == ".db" || ext == ".db-wal" || ext == ".db-shm" ||
                 ext == ".exe" || ext == ".cs" || ext == ".ps1" || ext == ".pptx")
             {
                 SendText(stream, 403, "Acesso restrito");
@@ -4863,10 +5425,11 @@ namespace ProjecaoICMDesktop
                 string tempRoot = Path.Combine(Path.GetTempPath(), "projecao_icm_selftest_" + Guid.NewGuid().ToString("N"));
                 try
                 {
+                    SqliteHymnRepository.ForceDataDirForTests = Path.Combine(tempRoot, "data");
                     ExtractEmbeddedBundle(tempRoot);
                     string[] requiredDeps = new string[] {
                         "index.html", "view.html", "obs.html", "controle.html",
-                        "data/coletanea.db", "bible/acf.js", "bible/nvi.js",
+                        "bible/acf.js", "bible/nvi.js",
                         "css/bootstrap.min.css", "css/fa-svg-with-js.css", "css/perfect-scrollbar.css",
                         "css/reveal.css", "css/style.css", "css/view.css",
                         "js/jquery-3.3.1.min.js", "js/popper.min.js", "js/bootstrap.min.js",
@@ -4879,6 +5442,7 @@ namespace ProjecaoICMDesktop
                         string depPath = Path.Combine(tempRoot, requiredDeps[ri].Replace('/', Path.DirectorySeparatorChar));
                         AssertTrue(File.Exists(depPath), "Dependência ausente no bundle: " + requiredDeps[ri]);
                     }
+                    AssertTrue(!File.Exists(Path.Combine(tempRoot, "data", "coletanea.db")), "Bancos .db devem ficar fora do executável na pasta data/");
 
                     Console.WriteLine("   PASS: Bundle completo extraído e validado.");
 
@@ -4982,6 +5546,9 @@ namespace ProjecaoICMDesktop
                         AssertTrue(string.Equals(hex.ToString(), "aee7d9d1c996c96069e8f1920ee67fd462cc81e256779b0a840aaa591cc5d259", StringComparison.OrdinalIgnoreCase), "SHA-256 do token descriptografado inválido");
                     }
                     AssertTrue(SystemUpdater.IsPreservedRelativePath("data/data.json"), "data/data.json deveria ser preservado");
+                    AssertTrue(SystemUpdater.IsPreservedRelativePath("data/cias.db"), "data/cias.db deveria ser preservado");
+                    AssertTrue(SystemUpdater.IsPreservedRelativePath("data/user_1.db"), "data/user_1.db deveria ser preservado");
+                    AssertTrue(SystemUpdater.IsPreservedRelativePath("data/user_2.db"), "data/user_2.db deveria ser preservado");
                     AssertTrue(SystemUpdater.IsPreservedRelativePath("server_settings.json"), "server_settings.json deveria ser preservado");
                     AssertTrue(SystemUpdater.IsPreservedRelativePath("projecao_icm_log.txt"), "projecao_icm_log.txt deveria ser preservado");
                     AssertTrue(!SystemUpdater.IsPreservedRelativePath("index.html"), "index.html deve ser atualizável");
@@ -4997,6 +5564,22 @@ namespace ProjecaoICMDesktop
                     ServerSettings reRead = ServerSettingsManager.LoadSettings(tempRoot, false);
                     AssertTrue(reRead.Port == 3155 && !reRead.PinEnabled, "Persistência de porta e PIN falhou");
 
+                    // Popula data/coletanea.db + cias_part1.db + cias_part2.db sintéticos no tempRoot isolado
+                    SqliteHymnRepository.ForceDataDirForTests = Path.Combine(tempRoot, "data");
+                    string tempColetanea = Path.Combine(tempRoot, "data", "coletanea.db");
+                    SqliteHymnRepository seedRepo = new SqliteHymnRepository(tempRoot);
+                    seedRepo.ImportOfficialHymnsList(new List<Dictionary<string, object>> {
+                        new Dictionary<string, object> {
+                            { "uid", "2027-001" }, { "number", "1" }, { "title", "001 - O SENHOR É O MEU PASTOR" },
+                            { "slides", new List<Dictionary<string, object>> {
+                                new Dictionary<string, object> {
+                                    { "role", "verse" }, { "label", "" }, { "rawText", "O SENHOR É O MEU PASTOR" },
+                                    { "renderedHtml", "O SENHOR É O MEU PASTOR" }, { "annotations", new List<object>() }
+                                }
+                            } }
+                        }
+                    }, "2027", false);
+
                     using (ProjectionHttpServer dbSrv = new ProjectionHttpServer(tempRoot, "4242", true))
                     {
                         dbSrv.PersistAppDataSettings = false;
@@ -5007,8 +5590,69 @@ namespace ProjecaoICMDesktop
                         string saveBody = "{\"collectionId\":1,\"title\":\"999 - LOUVOR TESTE SQLITE\",\"slides\":[{\"role\":\"verse\",\"rawText\":\"LINHA 1\\nLINHA 2\",\"renderedHtml\":\"LINHA 1<br>LINHA 2\",\"annotations\":[{\"kind\":\"bis\",\"label\":\"BIS\",\"lineStart\":0,\"lineEnd\":1,\"small\":true}]}]}";
                         string rSave = DispatchMockHttp(dbSrv, "POST", "/api/db/hymn", "127.0.0.1", null, saveBody, false);
                         AssertTrue(rSave.StartsWith("HTTP/1.1 200") && rSave.Contains("LOUVOR TESTE SQLITE") && rSave.Contains("\"isCustomEdited\":true"), "POST /api/db/hymn falhou");
+                        AssertTrue(File.Exists(Path.Combine(tempRoot, "data", "user_1.db")), "Novo louvor do usuário deveria gravar em data/user_1.db");
                         string rBlockDb = DispatchMockHttp(dbSrv, "GET", "/data/coletanea.db", "127.0.0.1", null, null, false);
                         AssertTrue(rBlockDb.StartsWith("HTTP/1.1 403"), "Acesso direto HTTP ao coletanea.db deveria retornar 403");
+                        string rBlockUserDb = DispatchMockHttp(dbSrv, "GET", "/data/user_1.db", "127.0.0.1", null, null, false);
+                        AssertTrue(rBlockUserDb.StartsWith("HTTP/1.1 403"), "Acesso direto HTTP ao user_1.db deveria retornar 403");
+
+                        // Testa rotação automática de user_1.db -> user_2.db ao atingir limite configurado
+                        SqliteHymnRepository shardRepo = new SqliteHymnRepository(tempRoot);
+                        shardRepo.UserDbMaxBytes = 4096; // força limite baixo no teste isolado (em produção = 80MB)
+                        shardRepo.SaveHymn(new Dictionary<string, object> {
+                            { "collectionId", 1 }, { "title", "998 - LOUVOR SHARD 2" },
+                            { "slides", new List<Dictionary<string, object>> {
+                                new Dictionary<string, object> {
+                                    { "role", "verse" }, { "rawText", "TESTE ROTACAO" },
+                                    { "renderedHtml", "TESTE ROTACAO" }, { "annotations", new List<object>() }
+                                }
+                            } }
+                        });
+                        AssertTrue(File.Exists(Path.Combine(tempRoot, "data", "user_2.db")), "Rotação automática deveria criar data/user_2.db ao atingir limite");
+
+                        // Testa cias_part1.db + cias_part2.db + /api/db/asset + proteção de /data/cias_part1.db
+                        for (int pi = 1; pi <= 2; pi++)
+                        {
+                            string synthCiasPath = Path.Combine(tempRoot, "data", "cias_part" + pi + ".db");
+                            IntPtr pCiasPath = SqliteNative.AllocUtf8(synthCiasPath);
+                            IntPtr synthDb = IntPtr.Zero;
+                            try
+                            {
+                                AssertTrue(SqliteNative.sqlite3_open_v2(pCiasPath, out synthDb, SqliteNative.SQLITE_OPEN_READWRITE | SqliteNative.SQLITE_OPEN_CREATE, IntPtr.Zero) == SqliteNative.SQLITE_OK, "Criar cias_part" + pi + ".db sintético falhou");
+                                long hid = 100000L + pi;
+                                string hsh = (pi == 1) ? "abcdef0123456789abcdef0123456789abcdef01" : "1234567890abcdef1234567890abcdef12345678";
+                                string synthSql =
+                                    "CREATE TABLE collections (id INTEGER PRIMARY KEY, slug TEXT, name TEXT, edition TEXT, is_primary INTEGER, sort_order INTEGER, updated_at TEXT);" +
+                                    "CREATE TABLE hymns (id INTEGER PRIMARY KEY, collection_id INTEGER, uid TEXT, number TEXT, title TEXT, norm_title TEXT, slide_count INTEGER, has_chorus INTEGER, has_final INTEGER, has_repeats INTEGER, is_custom_edited INTEGER, source TEXT, sort_order INTEGER, updated_at TEXT);" +
+                                    "CREATE TABLE hymn_slides (id INTEGER PRIMARY KEY AUTOINCREMENT, hymn_id INTEGER, slide_index INTEGER, slide_role TEXT, slide_label TEXT, raw_text TEXT, rendered_html TEXT, annotations_json TEXT, updated_at TEXT);" +
+                                    "CREATE TABLE media_assets (hash TEXT PRIMARY KEY, mime_type TEXT, ext TEXT, data BLOB);" +
+                                    "INSERT INTO collections VALUES (1001, 'coletanea-cias-animada', 'Coletânea CIAs (Animada)', 'cias-2027', 0, 1, 'now');" +
+                                    "INSERT INTO hymns VALUES (" + hid + ", 1001, 'cia-teste-" + pi + "', '00" + pi + "', '00" + pi + " - CIA TESTE " + pi + "', '00" + pi + " cia teste " + pi + "', 1, 0, 0, 0, 0, 'pptx-cia-rich', " + pi + ", 'now');" +
+                                    "INSERT INTO hymn_slides (hymn_id, slide_index, slide_role, slide_label, raw_text, rendered_html, annotations_json, updated_at) VALUES (" + hid + ", 0, 'rich', 'Animado', 'ALEGRIA DE JESUS', '<div class=\"rich-slide-canvas\"><img class=\"rich-el icm-anim-fadeIn\" src=\"/api/db/asset?hash=" + hsh + "\"/><div class=\"rich-lyrics-meta\" style=\"display:none\">ALEGRIA DE JESUS</div></div>', '[]', 'now');" +
+                                    "INSERT INTO media_assets VALUES ('" + hsh + "', 'image/png', '.png', X'89504E47');";
+                                IntPtr pSynthSql = SqliteNative.AllocUtf8(synthSql);
+                                IntPtr pErr;
+                                try
+                                {
+                                    AssertTrue(SqliteNative.sqlite3_exec(synthDb, pSynthSql, IntPtr.Zero, IntPtr.Zero, out pErr) == SqliteNative.SQLITE_OK, "Popular cias_part" + pi + ".db sintético falhou");
+                                }
+                                finally { Marshal.FreeHGlobal(pSynthSql); }
+                            }
+                            finally
+                            {
+                                Marshal.FreeHGlobal(pCiasPath);
+                                if (synthDb != IntPtr.Zero) SqliteNative.sqlite3_close_v2(synthDb);
+                            }
+                        }
+
+                        string rCatCias = DispatchMockHttp(dbSrv, "GET", "/api/db/catalog", "127.0.0.1", null, null, false);
+                        AssertTrue(rCatCias.StartsWith("HTTP/1.1 200") && rCatCias.Contains("Coletânea CIAs (Animada)") && rCatCias.Contains("001 - CIA TESTE 1") && rCatCias.Contains("002 - CIA TESTE 2") && rCatCias.Contains("998 - LOUVOR SHARD 2"), "GET /api/db/catalog com multi-DB falhou");
+                        string rHymnCia = DispatchMockHttp(dbSrv, "GET", "/api/db/hymn?id=100002", "127.0.0.1", null, null, false);
+                        AssertTrue(rHymnCia.StartsWith("HTTP/1.1 200") && rHymnCia.Contains("rich-slide-canvas"), "GET /api/db/hymn para CIA parte 2 falhou");
+                        string rAsset = DispatchMockHttp(dbSrv, "GET", "/api/db/asset?hash=1234567890abcdef1234567890abcdef12345678", "127.0.0.1", null, null, false);
+                        AssertTrue(rAsset.StartsWith("HTTP/1.1 200") && rAsset.Contains("Content-Type: image/png"), "GET /api/db/asset na parte 2 falhou");
+                        string rBlockCias = DispatchMockHttp(dbSrv, "GET", "/data/cias_part1.db", "127.0.0.1", null, null, false);
+                        AssertTrue(rBlockCias.StartsWith("HTTP/1.1 403"), "Acesso direto HTTP ao cias_part1.db deveria retornar 403");
 
                         // Testa importação PPTX nativa (ZIP em memória com rightBrace + BIS + CORO)
                         byte[] samplePptx;
@@ -5030,6 +5674,7 @@ namespace ProjecaoICMDesktop
                 }
                 finally
                 {
+                    SqliteHymnRepository.ForceDataDirForTests = null;
                     try { if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, true); } catch { }
                 }
                 Console.WriteLine("EXE SELF-TEST PASSED!");

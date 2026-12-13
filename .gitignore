@@ -2,9 +2,18 @@
 RELATORIO_ENGENHARIA_REVERSA.md
 docs/ENGENHARIA_REVERSA.md
 
-# Apresentações PPTX da coletânea (os louvores compilados residem em data/coletanea.db)
+# Apresentações PPTX da coletânea e pastas locais de louvores originais
 *.pptx
 *.PPTX
+louvores icm/
+LOUVORES ICM/
+LOUVORES CIAS/
+
+# Bancos complementares locais (cias.db monolítico obsoleto e shards locais do usuário até 80MB cada)
+data/cias.db
+data/user_*.db
+data/*.db-wal
+data/*.db-shm
 
 # Pacotes compactados locais (mantendo ProjecaoICM.exe e fontes intactos)
 *.rar

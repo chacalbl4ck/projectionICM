@@ -47,6 +47,7 @@
     }
 
     function getRoleBadgeClass(role) {
+        if (role === 'rich') return 'badge-info';
         if (role === 'chorus') return 'badge-warning text-dark';
         if (role === 'final') return 'badge-danger';
         if (role === 'instrumental') return 'badge-info';
@@ -54,6 +55,7 @@
     }
 
     function getRoleLabel(role) {
+        if (role === 'rich') return 'CIA Animado';
         if (role === 'chorus') return 'CORO';
         if (role === 'final') return 'FINAL';
         if (role === 'instrumental') return 'INSTRUMENTOS';
@@ -103,7 +105,8 @@
                 ['verse', 'Estrofe'],
                 ['chorus', 'CORO'],
                 ['final', 'FINAL'],
-                ['instrumental', 'Instrumentos']
+                ['instrumental', 'Instrumentos'],
+                ['rich', 'CIA Animado']
             ].forEach(function(optPair) {
                 var opt = document.createElement('option');
                 opt.value = optPair[0];
@@ -111,6 +114,10 @@
                 if (slide.role === optPair[0]) opt.selected = true;
                 roleSelect.appendChild(opt);
             });
+            if (slide.role === 'rich') {
+                roleSelect.disabled = true;
+                roleSelect.title = 'Slide gráfico animado de PPTX (estrutura preservada)';
+            }
             roleSelect.addEventListener('change', function() {
                 slide.role = roleSelect.value;
                 slide.label = (slide.role === 'verse') ? '' : getRoleLabel(slide.role);
@@ -352,6 +359,13 @@
             addBar.appendChild(toIn);
             addBar.appendChild(btnAddAnn);
             addBar.appendChild(btnHighlight);
+            if (slide.role === 'rich') {
+                addBar.style.display = 'none';
+                var richHint = document.createElement('div');
+                richHint.className = 'small text-info mt-1';
+                richHint.innerHTML = '<i class="fas fa-film"></i> Slide gráfico animado preservado — alterações no texto acima atualizam apenas a fila/OBS.';
+                body.appendChild(richHint);
+            }
             body.appendChild(addBar);
 
             card.appendChild(body);
@@ -380,6 +394,23 @@
         }
 
         syncRawTextareaFromSlides();
+        var btnToggleRaw = document.getElementById('btnToggleRawEditor');
+        var rawGroup = document.getElementById('rawContentGroup');
+        var slidesGroup = document.getElementById('slideEditorWrapper');
+        var hasRichSlide = editorState.slides.some(function(s) { return s && s.role === 'rich'; });
+        if (hasRichSlide) {
+            editorState.rawMode = false;
+            if (rawGroup) rawGroup.style.display = 'none';
+            if (slidesGroup) slidesGroup.style.display = 'block';
+            if (btnToggleRaw) {
+                btnToggleRaw.disabled = true;
+                btnToggleRaw.title = 'Modo Texto indisponível para louvores gráficos animados de CIA';
+                btnToggleRaw.innerHTML = '<i class="fas fa-code"></i> Modo Texto';
+            }
+        } else if (btnToggleRaw) {
+            btnToggleRaw.disabled = false;
+            btnToggleRaw.title = '';
+        }
         renderSlideCards();
     }
 
@@ -402,12 +433,14 @@
                     annotations: Array.isArray(s.annotations) ? s.annotations : [],
                     renderedHtml: ''
                 };
-                if (typeof construirHtmlSlideEstruturado === 'function') {
+                if (slideItem.role === 'rich' && s.renderedHtml) {
+                    slideItem.renderedHtml = String(s.renderedHtml);
+                } else if (typeof construirHtmlSlideEstruturado === 'function') {
                     slideItem.renderedHtml = construirHtmlSlideEstruturado(slideItem);
                 }
                 return slideItem;
             }).filter(function(s) {
-                return s.rawText.length > 0;
+                return s.rawText.length > 0 || (s.role === 'rich' && s.renderedHtml);
             });
         }
 

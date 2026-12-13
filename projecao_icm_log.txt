@@ -128,3 +128,16 @@
 [2026-12-13T12:23:55.0742855Z] [INFO] [CLIENT:INDEX:LIFECYCLE] Página inicializada (INDEX) | http://localhost:3000/index.html
 [2026-12-13T12:23:55.0772872Z] [INFO] [CLIENT:VIEW:LIFECYCLE] Página inicializada (VIEW) | http://localhost:3000/view.html
 [2026-12-13T12:23:55.7246049Z] [INFO] [CLIENT:VIEW:LIFECYCLE] Página inicializada (VIEW) | http://localhost:3000/view.html
+[2026-12-13T17:00:11.3758140Z] [INFO] [SERVER] Servidor desktop v3.0 iniciado | porta=3000, pinEnabled=True, webRoot=C:\Users\Caio\Desktop\projeçãoicm\projectionICMv2\
+[2026-12-13T17:00:12.8268591Z] [INFO] [CLIENT:INDEX:LIFECYCLE] Página inicializada (INDEX) | http://localhost:3000/index.html
+[2026-12-13T17:00:12.8311927Z] [INFO] [CLIENT:VIEW:LIFECYCLE] Página inicializada (VIEW) | http://localhost:3000/view.html
+[2026-12-13T17:00:13.4785544Z] [INFO] [CLIENT:VIEW:LIFECYCLE] Página inicializada (VIEW) | http://localhost:3000/view.html
+[2026-12-13T17:00:34.3276991Z] [INFO] [CLIENT:VIEW:LIFECYCLE] Página inicializada (VIEW) | http://localhost:3000/view.html
+[2026-12-13T17:32:52.0014582Z] [INFO] [SERVER] Servidor desktop v3.0 iniciado | porta=3000, pinEnabled=True, webRoot=C:\Users\Caio\Desktop\projeçãoicm\projectionICMv2\
+[2026-12-13T17:32:53.2473314Z] [WARN] [CLIENT:INDEX] Conexão SSE do host (/api/events?role=host) interrompida; aguardando reconexão.
+[2026-12-13T17:32:53.3688508Z] [INFO] [CLIENT:INDEX:LIFECYCLE] Página inicializada (INDEX) | http://localhost:3000/index.html
+[2026-12-13T17:32:53.4086589Z] [INFO] [CLIENT:VIEW:LIFECYCLE] Página inicializada (VIEW) | http://localhost:3000/view.html
+[2026-12-13T17:32:54.0581314Z] [INFO] [CLIENT:VIEW:LIFECYCLE] Página inicializada (VIEW) | http://localhost:3000/view.html
+[2026-12-13T17:33:45.4267100Z] [INFO] [CLIENT:VIEW:LIFECYCLE] Página inicializada (VIEW) | http://localhost:3000/view.html
+[2026-12-13T17:40:26.0536058Z] [INFO] [CLIENT:OBS:LIFECYCLE] Página inicializada (OBS) | http://localhost:3000/obs.html
+[2026-12-13T17:40:38.3451283Z] [INFO] [CLIENT:OBS:LIFECYCLE] Página inicializada (OBS) | http://localhost:3000/obs.html

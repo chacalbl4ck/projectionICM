@@ -140,6 +140,9 @@ function sanitizarLinhaInline(line) {
 
 function construirHtmlSlideEstruturado(slide) {
     if (!slide) return '<div class="verse-container"><div class="verse-text"></div></div>';
+    if (String(slide.role || '').toLowerCase() === 'rich' && slide.renderedHtml) {
+        return String(slide.renderedHtml);
+    }
     var raw = String(slide.rawText || '');
     var role = String(slide.role || 'verse').toLowerCase();
     var anns = Array.isArray(slide.annotations) ? slide.annotations.slice() : [];

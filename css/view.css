@@ -679,3 +679,131 @@ html.scriptures p{
   60% { transform: scale(1.04); opacity: 1; }
   100% { transform: scale(1); opacity: 1; }
 }
+
+/* =========================================================
+   RICH CANVAS (SLIDES ANIMADOS CIAS - ESTÁGIO 1920x1080)
+   ========================================================= */
+.reveal .slides section.rich-cia-section {
+  width: 1920px !important;
+  height: 1080px !important;
+  top: 0 !important;
+  right: 0 !important;
+  bottom: 0 !important;
+  left: 0 !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  text-transform: none;
+  text-align: left;
+  overflow: hidden;
+  box-sizing: border-box;
+}
+
+.reveal .slides section.rich-cia-section .rich-slide-canvas {
+  width: 1920px !important;
+  height: 1080px !important;
+  position: relative;
+  margin: 0 !important;
+  padding: 0 !important;
+  overflow: hidden;
+}
+
+.reveal .slides section.rich-cia-section img,
+.reveal .slides section.rich-cia-section video,
+.reveal .slides section.rich-cia-section iframe,
+.reveal .slides section.rich-cia-section .rich-el {
+  max-width: none !important;
+  max-height: none !important;
+}
+
+.reveal .slides section.rich-cia-section img.rich-pic {
+  margin: 0 !important;
+  border: 0 !important;
+  box-shadow: none !important;
+  background: transparent !important;
+}
+
+.rich-el {
+  box-sizing: border-box;
+  pointer-events: none;
+}
+
+.reveal .slides section:not(.present) .icm-anim-fadeIn,
+.reveal .slides section:not(.present) .icm-anim-wipeUp,
+.reveal .slides section:not(.present) .icm-anim-wipeDown,
+.reveal .slides section:not(.present) .icm-anim-wipeLeft,
+.reveal .slides section:not(.present) .icm-anim-wipeRight,
+.reveal .slides section:not(.present) .icm-anim-flyTop,
+.reveal .slides section:not(.present) .icm-anim-flyBottom,
+.reveal .slides section:not(.present) .icm-anim-flyLeft,
+.reveal .slides section:not(.present) .icm-anim-flyRight,
+.reveal .slides section:not(.present) .icm-anim-zoomIn {
+  opacity: 0;
+}
+
+.reveal .slides section.present .icm-anim-fadeIn {
+  opacity: 0;
+  animation: icmFadeIn var(--icm-dur, 550ms) ease-out var(--icm-delay, 0ms) forwards;
+}
+.reveal .slides section.present .icm-anim-fadeOut {
+  animation: icmFadeOut var(--icm-dur, 550ms) ease-out var(--icm-delay, 0ms) forwards;
+}
+.reveal .slides section.present .icm-anim-wipeUp {
+  opacity: 0;
+  animation: icmWipeUp var(--icm-dur, 550ms) ease-out var(--icm-delay, 0ms) forwards;
+}
+.reveal .slides section.present .icm-anim-wipeDown {
+  opacity: 0;
+  animation: icmWipeDown var(--icm-dur, 550ms) ease-out var(--icm-delay, 0ms) forwards;
+}
+.reveal .slides section.present .icm-anim-wipeLeft {
+  opacity: 0;
+  animation: icmWipeLeft var(--icm-dur, 550ms) ease-out var(--icm-delay, 0ms) forwards;
+}
+.reveal .slides section.present .icm-anim-wipeRight {
+  opacity: 0;
+  animation: icmWipeRight var(--icm-dur, 550ms) ease-out var(--icm-delay, 0ms) forwards;
+}
+.reveal .slides section.present .icm-anim-flyTop {
+  opacity: 0;
+  animation: icmFlyTop var(--icm-dur, 550ms) cubic-bezier(0.22, 1, 0.36, 1) var(--icm-delay, 0ms) forwards;
+}
+.reveal .slides section.present .icm-anim-flyBottom {
+  opacity: 0;
+  animation: icmFlyBottom var(--icm-dur, 550ms) cubic-bezier(0.22, 1, 0.36, 1) var(--icm-delay, 0ms) forwards;
+}
+.reveal .slides section.present .icm-anim-flyLeft {
+  opacity: 0;
+  animation: icmFlyLeft var(--icm-dur, 550ms) cubic-bezier(0.22, 1, 0.36, 1) var(--icm-delay, 0ms) forwards;
+}
+.reveal .slides section.present .icm-anim-flyRight {
+  opacity: 0;
+  animation: icmFlyRight var(--icm-dur, 550ms) cubic-bezier(0.22, 1, 0.36, 1) var(--icm-delay, 0ms) forwards;
+}
+.reveal .slides section.present .icm-anim-zoomIn {
+  opacity: 0;
+  animation: icmZoomIn var(--icm-dur, 550ms) cubic-bezier(0.22, 1, 0.36, 1) var(--icm-delay, 0ms) forwards;
+}
+.reveal .slides section.present .icm-anim-spin {
+  animation: icmSpin var(--icm-dur, 1200ms) linear var(--icm-delay, 0ms) infinite;
+}
+.reveal .slides section.present .icm-anim-pulse {
+  animation: icmPulse var(--icm-dur, 900ms) ease-in-out var(--icm-delay, 0ms) 2;
+}
+.reveal .slides section.present .icm-anim-motion {
+  animation: icmMotionPath var(--icm-dur, 900ms) ease-in-out var(--icm-delay, 0ms) forwards;
+}
+
+@keyframes icmFadeIn { from { opacity: 0; } to { opacity: 1; } }
+@keyframes icmFadeOut { from { opacity: 1; } to { opacity: 0; } }
+@keyframes icmWipeUp { from { opacity: 1; clip-path: inset(100% 0 0 0); } to { opacity: 1; clip-path: inset(0 0 0 0); } }
+@keyframes icmWipeDown { from { opacity: 1; clip-path: inset(0 0 100% 0); } to { opacity: 1; clip-path: inset(0 0 0 0); } }
+@keyframes icmWipeLeft { from { opacity: 1; clip-path: inset(0 0 0 100%); } to { opacity: 1; clip-path: inset(0 0 0 0); } }
+@keyframes icmWipeRight { from { opacity: 1; clip-path: inset(0 100% 0 0); } to { opacity: 1; clip-path: inset(0 0 0 0); } }
+@keyframes icmFlyTop { from { opacity: 0; translate: 0 -220px; } to { opacity: 1; translate: 0 0; } }
+@keyframes icmFlyBottom { from { opacity: 0; translate: 0 220px; } to { opacity: 1; translate: 0 0; } }
+@keyframes icmFlyLeft { from { opacity: 0; translate: -320px 0; } to { opacity: 1; translate: 0 0; } }
+@keyframes icmFlyRight { from { opacity: 0; translate: 320px 0; } to { opacity: 1; translate: 0 0; } }
+@keyframes icmZoomIn { from { opacity: 0; scale: 0.35; } to { opacity: 1; scale: 1; } }
+@keyframes icmSpin { from { rotate: 0deg; } to { rotate: 360deg; } }
+@keyframes icmPulse { 0%, 100% { scale: 1; } 50% { scale: 1.08; } }
+@keyframes icmMotionPath { from { translate: 0 0; } to { translate: var(--icm-dx, 0%) var(--icm-dy, 0%); } }

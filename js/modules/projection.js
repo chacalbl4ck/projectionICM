@@ -1375,13 +1375,16 @@ function generateLiveList(activeInfoPreset){
                 var innerHtml = hasStructured
                     ? (slideObj.renderedHtml || (typeof construirHtmlSlideEstruturado === 'function' ? construirHtmlSlideEstruturado(slideObj) : ''))
                     : slideObj._legacyRaw.replace(/\n/g, "<br>");
+                var isRichSlide = (slideObj.role === 'rich') || (innerHtml && innerHtml.indexOf('rich-slide-canvas') !== -1);
 
                 // Conteúdo legível para a lista Ao Vivo (#livesongs) com tags visuais de gráficos/papel
                 var textoPainel = hasStructured
                     ? String(slideObj.rawText || '').replace(/\n/g, '<br>')
                     : slideObj._legacyRaw.replace(/\n/g, '<br>');
                 var badgesHtml = '';
-                if (slideObj.role === 'chorus' && !/^CORO\b/i.test(String(slideObj.rawText || ''))) {
+                if (isRichSlide) {
+                    badgesHtml += '<span class="badge badge-info mr-1"><i class="fas fa-film"></i> CIA Animado</span>';
+                } else if (slideObj.role === 'chorus' && !/^CORO\b/i.test(String(slideObj.rawText || ''))) {
                     badgesHtml += '<span class="badge badge-warning text-dark mr-1">CORO</span>';
                 } else if (slideObj.role === 'final' && !/^FINAL\b/i.test(String(slideObj.rawText || ''))) {
                     badgesHtml += '<span class="badge badge-danger mr-1">FINAL</span>';
@@ -1391,7 +1394,18 @@ function generateLiveList(activeInfoPreset){
                         badgesHtml += '<span class="badge badge-info mr-1">} ' + String(ann.label || ann.kind || 'BIS').toUpperCase() + '</span>';
                     });
                 }
-                $('#livesongs tbody').append('<tr data-id="'+f+'"><td>'+songObj.title+'</td><td>'+badgesHtml + textoPainel+'</td></tr>');
+                $('#livesongs tbody').append('<tr data-id="'+f+'"><td>'+songObj.title+'</td><td>'+badgesHtml + (textoPainel || '<em class="text-muted">(Slide gráfico)</em>')+'</td></tr>');
+
+                if (j == 0) {
+                    $("#projections tbody tr[data-id='"+i+"'] td:first-child").attr("data-goto", f);
+                }
+
+                if (isRichSlide) {
+                    var safeTitleAttr = String(songObj.title || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+                    viewSlides += "<section class=\"rich-cia-section\" data-rich-slide=\"true\" data-song-title=\"" + safeTitleAttr + "\" data-background=\"#000000\">\n" + innerHtml + "\n</section>\n";
+                    f++;
+                    return;
+                }
                 
                 // Normaliza contagem de caracteres sem tags litúrgicas para não diminuir indevidamente a fonte
                 var basePlain = slideObj.rawText !== undefined ? String(slideObj.rawText) : String(slideObj._legacyRaw || '');
@@ -1431,7 +1445,6 @@ function generateLiveList(activeInfoPreset){
                     } else {
                         viewSlides+="<section"+getBackgroundForSection(2)+" data-state=\"showtitle"+item.folderId+"_"+item.id+fimState+"\">\n<style>\n.showtitle"+item.folderId+"_"+item.id+" header.winetitle #titulo:after { content: \""+cssEscTitle(songObj.title)+"\"; }\n.showtitle"+item.folderId+"_"+item.id+" header.winetitle{ display: table; }\n.showtitle"+item.folderId+"_"+item.id+" header.winetitle #logo{ display: table; }</style>\n"+fimStyle;
                     } 
-                    $("#projections tbody tr[data-id='"+i+"'] td:first-child").attr("data-goto", f);
                 } else {
                     viewSlides+="<section"+getBackgroundForSection(2)+" data-state=\"showlogo"+item.folderId+"_"+item.id+"_"+j+fimState+"\" data-background-transition=\"none\">\n<style>\n.showlogo"+item.folderId+"_"+item.id+"_"+j+" header.whitelogo{ display: block; }\n.showlogo"+item.folderId+"_"+item.id+"_"+j+" header.whitelogo #logo{ display: block; }</style>\n"+fimStyle;
                 }

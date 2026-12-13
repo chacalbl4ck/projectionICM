@@ -34,6 +34,7 @@ function isPreservedUpdatePath(relPath) {
     if (!clean || clean.includes('..')) return true;
     const lower = clean.toLowerCase();
     if (lower === 'data/data.json') return true;
+    if (lower === 'data/cias.db' || /^data\/user_\d+\.db$/.test(lower)) return true;
     if (lower === 'projecao_icm_log.txt') return true;
     if (lower === '.update_version.json') return true;
     if (lower === 'server_settings.json') return true;
@@ -336,7 +337,7 @@ function createAppServer(options) {
         const rel = path.relative(rootDir, resolved);
         const baseName = path.basename(resolved).toLowerCase();
         // Protege scripts de servidor/lote, configurações sensíveis, logs, banco SQLite e arquivos ocultos (.git, etc.)
-        if (rel.startsWith('..') || baseName.startsWith('.') || baseName === 'server.js' || baseName === 'iniciar_com_wifi.bat' || baseName === 'server_settings.json' || baseName === 'updater_config.json' || baseName === 'projecao_icm_log.txt' || baseName === 'coletanea.db' || baseName === 'coletanea.db-wal' || baseName === 'coletanea.db-shm' || baseName.endsWith('.pptx')) {
+        if (rel.startsWith('..') || baseName.startsWith('.') || baseName === 'server.js' || baseName === 'iniciar_com_wifi.bat' || baseName === 'server_settings.json' || baseName === 'updater_config.json' || baseName === 'projecao_icm_log.txt' || baseName.endsWith('.db') || baseName.endsWith('.db-wal') || baseName.endsWith('.db-shm') || baseName.endsWith('.pptx')) {
             res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
             res.end('Acesso restrito');
             return;
@@ -511,6 +512,34 @@ function createAppServer(options) {
             } catch (err) {
                 return sendJson(res, 500, { ok: false, error: err.message });
             }
+        }
+
+        if (pathname === '/api/db/asset' && req.method === 'GET') {
+            const hash = String(parsedUrl.searchParams.get('hash') || '').trim();
+            if (!/^[a-fA-F0-9]{16,64}$/.test(hash)) {
+                res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+                res.end('Hash de mídia inválido');
+                return;
+            }
+            try {
+                const asset = runDbHelper('asset', { hash });
+                if (!asset || !asset.ok || !asset.data) {
+                    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+                    res.end('Mídia não encontrada');
+                    return;
+                }
+                const buf = Buffer.from(asset.data, 'base64');
+                res.writeHead(200, {
+                    'Content-Type': asset.mime || 'application/octet-stream',
+                    'Cache-Control': 'public, max-age=604800',
+                    'Content-Length': buf.length
+                });
+                res.end(buf);
+            } catch (err) {
+                res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
+                res.end(err.message);
+            }
+            return;
         }
 
         if (pathname === '/api/db/hymn' && req.method === 'GET') {

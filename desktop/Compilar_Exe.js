@@ -58,6 +58,7 @@ try {
         '        if (!Directory.Exists(fullDir)) continue;',
         '        foreach (string f in Directory.GetFiles(fullDir, "*", SearchOption.AllDirectories)) {',
         '          string rel = f.Substring(root.Length + 1).Replace("\\\\", "/");',
+        '          if (rel.EndsWith(".db", StringComparison.OrdinalIgnoreCase) || rel.EndsWith(".db-wal", StringComparison.OrdinalIgnoreCase) || rel.EndsWith(".db-shm", StringComparison.OrdinalIgnoreCase) || rel.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase)) continue;',
         '          zip.CreateEntryFromFile(f, rel, CompressionLevel.Optimal);',
         '        }',
         '      }',

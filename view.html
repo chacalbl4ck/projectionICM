@@ -99,9 +99,22 @@
     // ==========================================
     // AJUSTE DINÂMICO DE TEXTO PARA IMPEDIR TRUNCAMENTO
     // ==========================================
+    function syncRevealRichMargin(slideEl) {
+      if (typeof Reveal === 'undefined' || typeof Reveal.getConfig !== 'function' || typeof Reveal.configure !== 'function') return;
+      var slide = slideEl || (typeof Reveal.getCurrentSlide === 'function' ? Reveal.getCurrentSlide() : null);
+      var isRich = !!(slide && (slide.classList.contains('rich-cia-section') || slide.getAttribute('data-rich-slide') === 'true'));
+      var targetMargin = isRich ? 0 : 0.02;
+      var cfg = Reveal.getConfig();
+      if (cfg && cfg.margin !== targetMargin) {
+        Reveal.configure({ margin: targetMargin });
+      }
+    }
+
     function fitTextToSlide() {
       var slide = Reveal.getCurrentSlide();
+      syncRevealRichMargin(slide);
       if (!slide) return;
+      if (slide.classList.contains('rich-cia-section') || slide.getAttribute('data-rich-slide') === 'true') return;
       var verseText = slide.querySelector('.verse-text') || slide.querySelector('.verse-container') || slide.querySelector('div[style*="font-size"]') || slide.querySelector('p');
       if (!verseText) return;
 
@@ -539,6 +552,7 @@
       }
 
       if (typeof Reveal.sync === 'function') Reveal.sync();
+      syncRevealRichMargin(document.querySelector('.slides > section.present'));
       if (typeof Reveal.layout === 'function') Reveal.layout();
       changeSlide(targetSlide);
       setTimeout(verificarEResolverMidias, 100);

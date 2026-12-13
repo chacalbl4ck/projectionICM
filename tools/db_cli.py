@@ -60,7 +60,99 @@ def open_db(db_path):
     return conn
 
 
-def get_catalog(conn, include_slides=False):
+USER_DB_MAX_BYTES = 80 * 1024 * 1024
+
+
+def _parse_suffix_int(filename, prefix):
+    stem = os.path.splitext(os.path.basename(filename))[0]
+    if not stem.lower().startswith(prefix.lower()):
+        return 0
+    try:
+        return int(stem[len(prefix):])
+    except Exception:
+        return 0
+
+
+def resolve_cias_db_paths(primary_db_path):
+    base_dir = os.path.dirname(os.path.abspath(primary_db_path))
+    if not os.path.isdir(base_dir):
+        return []
+    parts = [
+        os.path.join(base_dir, f) for f in os.listdir(base_dir)
+        if f.lower().startswith('cias_part') and f.lower().endswith('.db') and os.path.isfile(os.path.join(base_dir, f))
+    ]
+    parts.sort(key=lambda p: (_parse_suffix_int(p, 'cias_part'), p.lower()))
+    mono = os.path.join(base_dir, 'cias.db')
+    if os.path.isfile(mono):
+        parts.append(mono)
+    return parts
+
+
+def resolve_user_db_paths(primary_db_path):
+    base_dir = os.path.dirname(os.path.abspath(primary_db_path))
+    if not os.path.isdir(base_dir):
+        return []
+    items = []
+    for f in os.listdir(base_dir):
+        if f.lower().startswith('user_') and f.lower().endswith('.db'):
+            idx = _parse_suffix_int(f, 'user_')
+            fp = os.path.join(base_dir, f)
+            if idx > 0 and os.path.isfile(fp):
+                items.append((idx, fp))
+    items.sort(key=lambda x: x[0])
+    return items
+
+
+def open_writable_user_shard(primary_db_path, max_bytes=USER_DB_MAX_BYTES):
+    base_dir = os.path.dirname(os.path.abspath(primary_db_path))
+    existing = resolve_user_db_paths(primary_db_path)
+    if not existing:
+        idx = 1
+        path = os.path.join(base_dir, 'user_1.db')
+    else:
+        latest_idx, latest_path = existing[-1]
+        if os.path.getsize(latest_path) >= max_bytes:
+            idx = latest_idx + 1
+            path = os.path.join(base_dir, f'user_{idx}.db')
+        else:
+            idx = latest_idx
+            path = latest_path
+    return open_db(path), idx, path
+
+
+def find_owner_db_path(primary_db_path, hymn_id=0, uid=''):
+    hid = int(hymn_id or 0)
+    u = str(uid or '')
+    user_paths = [p for _, p in resolve_user_db_paths(primary_db_path)]
+    cias_paths = resolve_cias_db_paths(primary_db_path)
+    if hid >= 200000 or u.lower().startswith('user:'):
+        candidates = user_paths + [primary_db_path] + cias_paths
+    elif hid >= 100000 or u.lower().startswith('cia-'):
+        candidates = cias_paths + user_paths + [primary_db_path]
+    else:
+        candidates = [primary_db_path] + user_paths + cias_paths
+
+    for p in candidates:
+        if not p or not os.path.isfile(p):
+            continue
+        c = None
+        try:
+            c = sqlite3.connect(f'file:{p}?mode=ro', uri=True, timeout=3.0)
+            row = c.execute(
+                "SELECT 1 FROM hymns WHERE id = ? LIMIT 1" if hid > 0 else "SELECT 1 FROM hymns WHERE uid = ? LIMIT 1",
+                (hid if hid > 0 else u,)
+            ).fetchone()
+            if row:
+                return p
+        except Exception:
+            pass
+        finally:
+            if c:
+                c.close()
+    return None
+
+
+def get_catalog(conn, include_slides=False, primary_db_path=None):
     cur = conn.cursor()
     meta = dict(cur.execute("SELECT key, value FROM app_meta").fetchall())
     cols = []
@@ -119,7 +211,52 @@ def get_catalog(conn, include_slides=False):
         except Exception:
             pass
 
+    if primary_db_path:
+        extra_paths = resolve_cias_db_paths(primary_db_path) + [p for _, p in resolve_user_db_paths(primary_db_path)]
+        for extra_p in extra_paths:
+            cconn = None
+            try:
+                cconn = sqlite3.connect(f'file:{extra_p}?mode=ro', uri=True, timeout=3.0)
+                sub_cat = get_catalog(cconn, include_slides=include_slides, primary_db_path=None)
+                for col in sub_cat.get('collections') or []:
+                    cid = col.get('id')
+                    if cid not in col_map:
+                        cols.append(col)
+                        col_map[cid] = col
+                    else:
+                        col_map[cid]['songs'].extend(col.get('songs') or [])
+                        col_map[cid]['media'].extend(col.get('media') or [])
+                        col_map[cid]['warnings'].extend(col.get('warnings') or [])
+            except Exception:
+                pass
+            finally:
+                if cconn:
+                    cconn.close()
+
     return {'ok': True, 'schemaVersion': 1, 'edition': meta.get('edition', '2027'), 'meta': meta, 'collections': cols}
+
+
+def get_media_asset(cias_db_paths, asset_hash):
+    clean = str(asset_hash or '').strip().lower()
+    if not cias_db_paths or not re.match(r'^[a-f0-9]{16,64}$', clean):
+        return {'ok': False, 'error': 'Hash inválido.'}
+    for cias_db_path in cias_db_paths:
+        cconn = None
+        try:
+            cconn = sqlite3.connect(f'file:{cias_db_path}?mode=ro', uri=True, timeout=3.0)
+            row = cconn.execute("SELECT mime_type, data FROM media_assets WHERE hash = ? LIMIT 1", (clean,)).fetchone()
+            if row and row[1]:
+                return {
+                    'ok': True,
+                    'mime': row[0] or 'application/octet-stream',
+                    'data': base64.b64encode(bytes(row[1])).decode('ascii')
+                }
+        except Exception:
+            pass
+        finally:
+            if cconn:
+                cconn.close()
+    return {'ok': False, 'error': 'Mídia não encontrada.'}
 
 
 def get_hymn(conn, hymn_id=0, uid=''):
@@ -157,8 +294,7 @@ def get_hymn(conn, hymn_id=0, uid=''):
     }
 
 
-def save_hymn(conn, body):
-    cur = conn.cursor()
+def save_hymn(conn, body, primary_db_path=None):
     req_id = int(body.get('id') or 0)
     col_id = int(body.get('collectionId') or 0)
     title = str(body.get('title') or '').strip()
@@ -176,39 +312,66 @@ def save_hymn(conn, body):
     now = datetime.datetime.now(datetime.timezone.utc).isoformat()
     norm = normalize_search(title)
 
-    if req_id > 0:
-        cur.execute(
-            "UPDATE hymns SET number=?, title=?, norm_title=?, slide_count=?, has_chorus=?, has_final=?, has_repeats=?, is_custom_edited=1, updated_at=? WHERE id=?",
-            (num, title, norm, len(slides), has_ch, has_fin, has_rep, now, req_id)
-        )
-        saved_id = req_id
-    else:
-        if col_id <= 0:
-            r = cur.execute("SELECT id FROM collections ORDER BY is_primary DESC, sort_order ASC LIMIT 1").fetchone()
-            if r:
-                col_id = r[0]
+    target_conn = conn
+    close_target = False
+    shard_idx = 1
+    if req_id <= 0 and primary_db_path:
+        target_conn, shard_idx, _ = open_writable_user_shard(primary_db_path)
+        close_target = True
+
+    try:
+        cur = target_conn.cursor()
+        if req_id > 0:
+            cur.execute(
+                "UPDATE hymns SET number=?, title=?, norm_title=?, slide_count=?, has_chorus=?, has_final=?, has_repeats=?, is_custom_edited=1, updated_at=? WHERE id=?",
+                (num, title, norm, len(slides), has_ch, has_fin, has_rep, now, req_id)
+            )
+            saved_id = req_id
+        else:
+            if col_id <= 0:
+                col_id = 2001
+            if not cur.execute("SELECT 1 FROM collections WHERE id=? LIMIT 1", (col_id,)).fetchone():
+                c_slug = 'coletanea-2027' if col_id == 1 else ('coletanea-cias-animada' if col_id == 1001 else f'louvores-usuario-{col_id}')
+                c_name = 'Coletânea Principal (2027)' if col_id == 1 else ('Coletânea CIAs (Animada)' if col_id == 1001 else 'Louvores Adicionados')
+                c_ed = '2027' if col_id == 1 else ('cias-2027' if col_id == 1001 else 'user')
+                c_pri = 1 if col_id == 1 else 0
+                c_ord = 0 if col_id == 1 else (1 if col_id == 1001 else 20)
+                cur.execute(
+                    "INSERT OR IGNORE INTO collections (id, slug, name, edition, is_primary, sort_order, updated_at) VALUES (?,?,?,?,?,?,?)",
+                    (col_id, c_slug, c_name, c_ed, c_pri, c_ord, now)
+                )
+            next_ord = cur.execute("SELECT COALESCE(MAX(sort_order)+1, 0) FROM hymns WHERE collection_id=?", (col_id,)).fetchone()[0]
+            uid = str(body.get('uid') or ('user:' + uuid.uuid4().hex))
+            if close_target:
+                min_base = 200000 + (max(1, shard_idx) - 1) * 100000
+                cur_max = cur.execute("SELECT COALESCE(MAX(id), ?) FROM hymns", (min_base,)).fetchone()[0]
+                assigned_id = max(min_base, int(cur_max)) + 1
+                cur.execute(
+                    "INSERT INTO hymns (id, collection_id, uid, number, title, norm_title, slide_count, has_chorus, has_final, has_repeats, is_custom_edited, source, sort_order, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,1,?,?,?)",
+                    (assigned_id, col_id, uid, num, title, norm, len(slides), has_ch, has_fin, has_rep, str(body.get('source') or 'user'), next_ord, now)
+                )
+                saved_id = assigned_id
             else:
-                cur.execute("INSERT INTO collections (slug, name, edition, is_primary, sort_order, updated_at) VALUES ('coletanea-principal', 'Coletânea Principal', '2027', 1, 0, ?)", (now,))
-                col_id = cur.lastrowid
-        next_ord = cur.execute("SELECT COALESCE(MAX(sort_order)+1, 0) FROM hymns WHERE collection_id=?", (col_id,)).fetchone()[0]
-        uid = str(body.get('uid') or ('user:' + uuid.uuid4().hex))
-        cur.execute(
-            "INSERT INTO hymns (collection_id, uid, number, title, norm_title, slide_count, has_chorus, has_final, has_repeats, is_custom_edited, source, sort_order, updated_at) VALUES (?,?,?,?,?,?,?,?,?,1,?,?,?)",
-            (col_id, uid, num, title, norm, len(slides), has_ch, has_fin, has_rep, str(body.get('source') or 'user'), next_ord, now)
-        )
-        saved_id = cur.lastrowid
+                cur.execute(
+                    "INSERT INTO hymns (collection_id, uid, number, title, norm_title, slide_count, has_chorus, has_final, has_repeats, is_custom_edited, source, sort_order, updated_at) VALUES (?,?,?,?,?,?,?,?,?,1,?,?,?)",
+                    (col_id, uid, num, title, norm, len(slides), has_ch, has_fin, has_rep, str(body.get('source') or 'user'), next_ord, now)
+                )
+                saved_id = cur.lastrowid
 
-    cur.execute("DELETE FROM hymn_slides WHERE hymn_id=?", (saved_id,))
-    for idx, s in enumerate(slides):
-        cur.execute(
-            "INSERT INTO hymn_slides (hymn_id, slide_index, slide_role, slide_label, raw_text, rendered_html, annotations_json, updated_at) VALUES (?,?,?,?,?,?,?,?)",
-            (saved_id, idx, str(s.get('role') or 'verse'), str(s.get('label') or ''), str(s.get('rawText') or ''), str(s.get('renderedHtml') or ''), json.dumps(s.get('annotations') or [], ensure_ascii=False), now)
-        )
-    conn.commit()
-    return {'ok': True, 'hymn': get_hymn(conn, saved_id)}
+        cur.execute("DELETE FROM hymn_slides WHERE hymn_id=?", (saved_id,))
+        for idx, s in enumerate(slides):
+            cur.execute(
+                "INSERT INTO hymn_slides (hymn_id, slide_index, slide_role, slide_label, raw_text, rendered_html, annotations_json, updated_at) VALUES (?,?,?,?,?,?,?,?)",
+                (saved_id, idx, str(s.get('role') or 'verse'), str(s.get('label') or ''), str(s.get('rawText') or ''), str(s.get('renderedHtml') or ''), json.dumps(s.get('annotations') or [], ensure_ascii=False), now)
+            )
+        target_conn.commit()
+        return {'ok': True, 'hymn': get_hymn(target_conn, saved_id)}
+    finally:
+        if close_target:
+            target_conn.close()
 
 
-def import_pptx_payload(conn, body):
+def import_pptx_payload(conn, body, primary_db_path=None):
     mode = str(body.get('mode') or 'update_primary')
     b64 = str(body.get('base64Data') or '')
     if not b64:
@@ -282,7 +445,7 @@ def import_pptx_payload(conn, body):
                     'title': title,
                     'source': 'pptx-import',
                     'slides': slides_payload
-                })
+                }, primary_db_path=primary_db_path)
                 return {'ok': True, 'mode': 'add_hymn', 'importedCount': 1, 'updatedCount': 0, 'skippedCustom': 0, 'hymn': saved['hymn']}
 
         # Modo 'update_primary': Atualiza a Coletânea Principal inteira a partir do PPTX
@@ -369,27 +532,65 @@ def main():
     conn = open_db(db_path)
     try:
         if cmd == 'catalog':
-            res = get_catalog(conn, False)
+            res = get_catalog(conn, False, db_path)
         elif cmd == 'dump':
-            res = get_catalog(conn, True)
+            res = get_catalog(conn, True, db_path)
+        elif cmd == 'asset':
+            res = get_media_asset(resolve_cias_db_paths(db_path), payload.get('hash', ''))
         elif cmd == 'get_hymn':
-            h = get_hymn(conn, payload.get('id', 0), payload.get('uid', ''))
+            hid = int(payload.get('id', 0) or 0)
+            uid = str(payload.get('uid', '') or '')
+            owner = find_owner_db_path(db_path, hid, uid)
+            h = None
+            if owner:
+                oc = sqlite3.connect(f'file:{owner}?mode=ro', uri=True, timeout=3.0)
+                try:
+                    h = get_hymn(oc, hid, uid)
+                finally:
+                    oc.close()
             res = {'ok': True, 'hymn': h} if h else {'ok': False, 'error': 'Louvor não encontrado.'}
         elif cmd == 'save_hymn':
-            res = save_hymn(conn, payload)
+            hid = int(payload.get('id', 0) or 0)
+            uid = str(payload.get('uid', '') or '')
+            if hid > 0:
+                owner = find_owner_db_path(db_path, hid, uid)
+                if owner and os.path.abspath(owner) != os.path.abspath(db_path):
+                    oc = sqlite3.connect(owner, timeout=5.0)
+                    try:
+                        res = save_hymn(oc, payload, primary_db_path=None)
+                    finally:
+                        oc.close()
+                else:
+                    res = save_hymn(conn, payload, primary_db_path=None)
+            else:
+                res = save_hymn(conn, payload, primary_db_path=db_path)
         elif cmd == 'delete_hymn':
-            conn.execute("DELETE FROM hymns WHERE id=?", (int(payload.get('id') or 0),))
-            conn.commit()
+            hid = int(payload.get('id') or 0)
+            owner = find_owner_db_path(db_path, hid, '')
+            if owner and os.path.abspath(owner) != os.path.abspath(db_path):
+                oc = sqlite3.connect(owner, timeout=5.0)
+                try:
+                    oc.execute("DELETE FROM hymns WHERE id=?", (hid,))
+                    oc.commit()
+                finally:
+                    oc.close()
+            else:
+                conn.execute("DELETE FROM hymns WHERE id=?", (hid,))
+                conn.commit()
             res = {'ok': True}
         elif cmd == 'create_collection':
             name = str(payload.get('name') or '').strip()
             now = datetime.datetime.now(datetime.timezone.utc).isoformat()
-            ordv = conn.execute("SELECT COALESCE(MAX(sort_order)+1, 1) FROM collections").fetchone()[0]
-            slug = (re.sub(r'[^a-z0-9]+', '-', normalize_search(name)).strip('-') or 'pasta') + f'-{ordv}'
-            cur = conn.cursor()
-            cur.execute("INSERT INTO collections (slug, name, edition, is_primary, sort_order, updated_at) VALUES (?,?,?,0,?,?)", (slug, name, 'user', ordv, now))
-            conn.commit()
-            res = {'ok': True, 'collection': {'id': cur.lastrowid, 'slug': slug, 'name': name, 'edition': 'user', 'isPrimary': False, 'sortOrder': ordv}}
+            uconn, _, _ = open_writable_user_shard(db_path)
+            try:
+                max_id, ordv = uconn.execute("SELECT COALESCE(MAX(id), 2000), COALESCE(MAX(sort_order)+1, 10) FROM collections").fetchone()
+                new_cid = max(2000, int(max_id)) + 1
+                slug = (re.sub(r'[^a-z0-9]+', '-', normalize_search(name)).strip('-') or 'pasta') + f'-{new_cid}'
+                uconn.execute("INSERT INTO collections (id, slug, name, edition, is_primary, sort_order, updated_at) VALUES (?,?,?,?,0,?,?)", (new_cid, slug, name, 'user', ordv, now))
+                uconn.commit()
+                res = {'ok': True, 'collection': {'id': new_cid, 'slug': slug, 'name': name, 'edition': 'user', 'isPrimary': False, 'sortOrder': ordv}}
+            finally:
+                uconn.close()
         elif cmd == 'save_assets':
             cid = int(payload.get('collectionId') or 0)
             now = datetime.datetime.now(datetime.timezone.utc).isoformat()
@@ -401,7 +602,7 @@ def main():
             conn.commit()
             res = {'ok': True}
         elif cmd == 'import_pptx':
-            res = import_pptx_payload(conn, payload)
+            res = import_pptx_payload(conn, payload, primary_db_path=db_path)
         else:
             res = {'ok': False, 'error': 'Comando inválido.'}
         sys.stdout.write(json.dumps(res, ensure_ascii=False))
