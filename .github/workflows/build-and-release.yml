@@ -70,6 +70,7 @@ jobs:
           Copy-Item "ProjecaoICM.exe" "dist\ProjecaoICM\ProjecaoICM.exe"
           Copy-Item "README.md" "dist\ProjecaoICM\README.md" -ErrorAction SilentlyContinue
           Copy-Item "data\coletanea.db" "dist\ProjecaoICM\data\coletanea.db"
+          Copy-Item "data\cias_sem_animacao.db" "dist\ProjecaoICM\data\cias_sem_animacao.db" -ErrorAction SilentlyContinue
           Get-ChildItem "data\cias_part*.db" -ErrorAction SilentlyContinue | ForEach-Object {
             Copy-Item $_.FullName (Join-Path "dist\ProjecaoICM\data" $_.Name)
           }

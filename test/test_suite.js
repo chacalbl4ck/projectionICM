@@ -1215,7 +1215,10 @@ runTest('Suporte a Slides Rich Animados, /api/db/asset e Exclusão de cias.db do
   assert(compJs.includes('rel.EndsWith(".db"'), 'Compilar_Exe.js deve manter todos os .db fora de app_bundle.zip (na pasta data/)');
 
   const wfCode = fs.readFileSync(path.join(root, '.github', 'workflows', 'build-and-release.yml'), 'utf8');
-  assert(wfCode.includes('ProjecaoICM-Windows.zip') && wfCode.includes('Compress-Archive'), 'Workflow GitHub deve empacotar EXE + data/*.db em ProjecaoICM-Windows.zip');
+  assert(wfCode.includes('ProjecaoICM-Windows.zip') && wfCode.includes('Compress-Archive') && wfCode.includes('cias_sem_animacao.db'), 'Workflow GitHub deve empacotar EXE + data/*.db (incluindo cias_sem_animacao.db) em ProjecaoICM-Windows.zip');
+
+  assert(fs.existsSync(path.join(root, 'data', 'cias_sem_animacao.db')), 'data/cias_sem_animacao.db deve existir no repositório');
+  assert(csCode.includes('cias_sem_animacao.db') && dbCli.includes('cias_sem_animacao.db'), 'C# e db_cli.py devem carregar cias_sem_animacao.db');
 
   const gitignore = fs.readFileSync(path.join(root, '.gitignore'), 'utf8');
   assert(gitignore.includes('data/user_*.db') && gitignore.includes('LOUVORES CIAS/'), '.gitignore deve ignorar data/user_*.db e LOUVORES CIAS/');

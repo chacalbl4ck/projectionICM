@@ -700,6 +700,12 @@ namespace ProjecaoICMDesktop
                         string fp = Path.GetFullPath(mono);
                         if (seen.Add(fp)) found.Add(fp);
                     }
+                    string semAnim = Path.Combine(dir, "cias_sem_animacao.db");
+                    if (File.Exists(semAnim))
+                    {
+                        string fp = Path.GetFullPath(semAnim);
+                        if (seen.Add(fp)) found.Add(fp);
+                    }
                 }
                 catch { }
                 if (found.Count > 0) break;
@@ -5653,6 +5659,35 @@ namespace ProjecaoICMDesktop
                         AssertTrue(rAsset.StartsWith("HTTP/1.1 200") && rAsset.Contains("Content-Type: image/png"), "GET /api/db/asset na parte 2 falhou");
                         string rBlockCias = DispatchMockHttp(dbSrv, "GET", "/data/cias_part1.db", "127.0.0.1", null, null, false);
                         AssertTrue(rBlockCias.StartsWith("HTTP/1.1 403"), "Acesso direto HTTP ao cias_part1.db deveria retornar 403");
+
+                        // Testa DB Coletânea CIAs Sem Animação (cias_sem_animacao.db)
+                        string synthSemPath = Path.Combine(tempRoot, "data", "cias_sem_animacao.db");
+                        IntPtr pSemPath = SqliteNative.AllocUtf8(synthSemPath);
+                        IntPtr semDb = IntPtr.Zero;
+                        try
+                        {
+                            AssertTrue(SqliteNative.sqlite3_open_v2(pSemPath, out semDb, SqliteNative.SQLITE_OPEN_READWRITE | SqliteNative.SQLITE_OPEN_CREATE, IntPtr.Zero) == SqliteNative.SQLITE_OK, "Criar cias_sem_animacao.db sintético falhou");
+                            string semSql =
+                                "CREATE TABLE collections (id INTEGER PRIMARY KEY, slug TEXT, name TEXT, edition TEXT, is_primary INTEGER, sort_order INTEGER, updated_at TEXT);" +
+                                "CREATE TABLE hymns (id INTEGER PRIMARY KEY, collection_id INTEGER, uid TEXT, number TEXT, title TEXT, norm_title TEXT, slide_count INTEGER, has_chorus INTEGER, has_final INTEGER, has_repeats INTEGER, is_custom_edited INTEGER, source TEXT, sort_order INTEGER, updated_at TEXT);" +
+                                "CREATE TABLE hymn_slides (id INTEGER PRIMARY KEY AUTOINCREMENT, hymn_id INTEGER, slide_index INTEGER, slide_role TEXT, slide_label TEXT, raw_text TEXT, rendered_html TEXT, annotations_json TEXT, updated_at TEXT);" +
+                                "INSERT INTO collections VALUES (1002, 'coletanea-cias-sem-animacao', 'Coletânea CIAs (Sem Animação)', 'cias-2018', 0, 2, 'now');" +
+                                "INSERT INTO hymns VALUES (150001, 1002, 'cia-sem-animacao:001', '1', '001 - MEU DEUS, MEU PAI', '001 meu deus meu pai', 1, 0, 0, 0, 0, 'pptx-cia-sem-animacao', 0, 'now');" +
+                                "INSERT INTO hymn_slides (hymn_id, slide_index, slide_role, slide_label, raw_text, rendered_html, annotations_json, updated_at) VALUES (150001, 0, 'verse', '', 'MEU DEUS, MEU PAI', '<div class=\"verse-container\"><div class=\"verse-text\">MEU DEUS, MEU PAI</div></div>', '[]', 'now');";
+                            IntPtr pSemSql = SqliteNative.AllocUtf8(semSql);
+                            IntPtr pErr;
+                            try { AssertTrue(SqliteNative.sqlite3_exec(semDb, pSemSql, IntPtr.Zero, IntPtr.Zero, out pErr) == SqliteNative.SQLITE_OK, "Popular cias_sem_animacao.db sintético falhou"); }
+                            finally { Marshal.FreeHGlobal(pSemSql); }
+                        }
+                        finally
+                        {
+                            Marshal.FreeHGlobal(pSemPath);
+                            if (semDb != IntPtr.Zero) SqliteNative.sqlite3_close_v2(semDb);
+                        }
+                        string rCatSem = DispatchMockHttp(dbSrv, "GET", "/api/db/catalog", "127.0.0.1", null, null, false);
+                        AssertTrue(rCatSem.StartsWith("HTTP/1.1 200") && rCatSem.Contains("Coletânea CIAs (Sem Animação)") && rCatSem.Contains("001 - MEU DEUS, MEU PAI"), "GET /api/db/catalog sem cias_sem_animacao.db");
+                        string rHymnSem = DispatchMockHttp(dbSrv, "GET", "/api/db/hymn?id=150001", "127.0.0.1", null, null, false);
+                        AssertTrue(rHymnSem.StartsWith("HTTP/1.1 200") && rHymnSem.Contains("MEU DEUS, MEU PAI"), "GET /api/db/hymn para CIA sem animação falhou");
 
                         // Testa importação PPTX nativa (ZIP em memória com rightBrace + BIS + CORO)
                         byte[] samplePptx;

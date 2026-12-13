@@ -141,3 +141,26 @@
 [2026-12-13T17:33:45.4267100Z] [INFO] [CLIENT:VIEW:LIFECYCLE] Página inicializada (VIEW) | http://localhost:3000/view.html
 [2026-12-13T17:40:26.0536058Z] [INFO] [CLIENT:OBS:LIFECYCLE] Página inicializada (OBS) | http://localhost:3000/obs.html
 [2026-12-13T17:40:38.3451283Z] [INFO] [CLIENT:OBS:LIFECYCLE] Página inicializada (OBS) | http://localhost:3000/obs.html
+[2026-12-13T18:13:11.1041916Z] [INFO] [SERVER] Servidor desktop v3.0 iniciado | porta=3000, pinEnabled=True, webRoot=C:\Users\Caio\Desktop\projeçãoicm\projectionICMv2\
+[2026-12-13T18:13:12.3427564Z] [INFO] [CLIENT:VIEW:LIFECYCLE] Página inicializada (VIEW) | http://localhost:3000/view.html
+[2026-12-13T18:13:12.3461051Z] [INFO] [CLIENT:INDEX:LIFECYCLE] Página inicializada (INDEX) | http://localhost:3000/index.html
+[2026-12-13T18:13:12.9889573Z] [INFO] [CLIENT:VIEW:LIFECYCLE] Página inicializada (VIEW) | http://localhost:3000/view.html
+[2026-12-13T18:15:18.1612650Z] [INFO] [CLIENT:INDEX:LIFECYCLE] Página inicializada (INDEX) | http://localhost:3000/index.html
+[2026-12-13T18:15:18.1902612Z] [INFO] [CLIENT:VIEW:LIFECYCLE] Página inicializada (VIEW) | http://localhost:3000/view.html
+[2026-12-13T18:15:18.8541702Z] [INFO] [CLIENT:VIEW:LIFECYCLE] Página inicializada (VIEW) | http://localhost:3000/view.html
+[2026-12-13T18:15:32.2540201Z] [INFO] [CLIENT:OBS:LIFECYCLE] Página inicializada (OBS) | http://localhost:3000/obs.html
+[2026-12-13T18:16:51.5370620Z] [INFO] [CLIENT:OBS:LIFECYCLE] Página inicializada (OBS) | http://localhost:3000/obs.html
+[2026-12-13T18:17:28.9250775Z] [INFO] [CLIENT:OBS:LIFECYCLE] Página inicializada (OBS) | http://localhost:3000/obs.html
+[2026-12-13T18:17:38.0649748Z] [INFO] [CLIENT:OBS:LIFECYCLE] Página inicializada (OBS) | http://localhost:3000/obs.html
+[2026-12-13T18:40:03.6382383Z] [INFO] [SERVER] Servidor desktop v3.0 iniciado | porta=3000, pinEnabled=True, webRoot=C:\Users\Caio\Desktop\projeçãoicm\projectionICMv2\
+[2026-12-13T18:40:04.2454742Z] [WARN] [CLIENT:INDEX] Conexão SSE do host (/api/events?role=host) interrompida; aguardando reconexão.
+[2026-12-13T18:40:05.0802661Z] [INFO] [CLIENT:VIEW:LIFECYCLE] Página inicializada (VIEW) | http://localhost:3000/view.html
+[2026-12-13T18:40:05.0824836Z] [INFO] [CLIENT:INDEX:LIFECYCLE] Página inicializada (INDEX) | http://localhost:3000/index.html
+[2026-12-13T18:40:05.7257879Z] [INFO] [CLIENT:VIEW:LIFECYCLE] Página inicializada (VIEW) | http://localhost:3000/view.html
+[2026-12-13T18:41:27.9254989Z] [INFO] [SERVER] Servidor desktop v3.0 iniciado | porta=3000, pinEnabled=True, webRoot=C:\Users\Caio\Desktop\projeçãoicm\projectionICMv2\
+[2026-12-13T18:41:28.2487208Z] [WARN] [CLIENT:INDEX] Conexão SSE do host (/api/events?role=host) interrompida; aguardando reconexão.
+[2026-12-13T18:41:28.2511725Z] [WARN] [CLIENT:INDEX] Conexão SSE do host (/api/events?role=host) interrompida; aguardando reconexão.
+[2026-12-13T18:41:29.3386870Z] [INFO] [CLIENT:INDEX:LIFECYCLE] Página inicializada (INDEX) | http://localhost:3000/index.html
+[2026-12-13T18:41:29.3416856Z] [INFO] [CLIENT:VIEW:LIFECYCLE] Página inicializada (VIEW) | http://localhost:3000/view.html
+[2026-12-13T18:41:29.9908886Z] [INFO] [CLIENT:VIEW:LIFECYCLE] Página inicializada (VIEW) | http://localhost:3000/view.html
+[2026-12-13T18:41:53.6547422Z] [INFO] [CLIENT:OBS:LIFECYCLE] Página inicializada (OBS) | http://localhost:3000/obs.html

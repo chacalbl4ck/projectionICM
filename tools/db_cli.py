@@ -85,6 +85,9 @@ def resolve_cias_db_paths(primary_db_path):
     mono = os.path.join(base_dir, 'cias.db')
     if os.path.isfile(mono):
         parts.append(mono)
+    sem_anim = os.path.join(base_dir, 'cias_sem_animacao.db')
+    if os.path.isfile(sem_anim):
+        parts.append(sem_anim)
     return parts
 
 
