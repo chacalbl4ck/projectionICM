@@ -17,17 +17,21 @@ Painel do Operador
 
 ## 🚀 Principais Recursos e Novidades (`v3.0`)
 
-### 1. Novo Banco de Dados Relacional SQLite (`data/coletanea.db`) & Coletânea 2027
-* **Armazenamento Relacional Estruturado:** Substituição definitiva do legado `data.json` por banco de dados **SQLite** ([`data/coletanea.db`](data/coletanea.db)) com tabelas normalizadas (`collections`, `hymns`, `hymn_slides`, `collection_assets`, `app_meta`) e cache offline sob demanda em IndexedDB (`HymnDB`).
-* **Base Limpa — Edição 2027:** Acervo consolidado exclusivamente com a **Coletânea Principal (Edição 2027 — 754 louvores e 3.051 slides estruturados)**, removendo coletâneas antigas para máximo desempenho e carregamento instantâneo.
-* **Editor Estruturado Slide a Slide (`js/modules/hymn_editor.js`):** Edição granular de cada slide com papéis litúrgicos (`Estrofe`, `CORO`, `FINAL`, `Instrumentos`) e anotações gráficas de repetição e vozes (`BIS`, `2X`, `3X`, `4X`, `[H]`, `[M]`), além de alternância rápida com modo texto puro.
+### 1. Arquitetura Multi-Banco Relacional SQLite (Pasta `data/`) & Coletâneas
+* **Bancos Externos na Pasta `data/`:** Substituição definitiva do legado `data.json` por bancos relacionais **SQLite** independentes mantidos **fora do executável** (na pasta `data/` ao lado de `ProjecaoICM.exe`), com tabelas normalizadas (`collections`, `hymns`, `hymn_slides`, `collection_assets`, `media_assets`, `app_meta`) e cache offline sob demanda em IndexedDB (`HymnDB`):
+  * [`data/coletanea.db`](data/coletanea.db): **Coletânea Principal (Edição 2027)** — `754` louvores estruturados com `CORO`, `FINAL`, `[H]`, `[M]` e chaves gráficas (`BIS`, `2X..6X`).
+  * [`data/cias_part1.db`](data/cias_part1.db) e [`data/cias_part2.db`](data/cias_part2.db): **Coletânea CIAs (Animada)** — `225` louvores (`1.058` slides gráficos em palco `1920x1080` com animações CSS e `897` mídias otimizadas servidas sob demanda via `/api/db/asset`), particionados em 2 bancos (~`60 MB` cada) para compatibilidade com o limite de arquivos do GitHub.
+  * [`data/cias_sem_animacao.db`](data/cias_sem_animacao.db): **Coletânea CIAs (Sem Animação)** — `241` louvores (`955` slides estruturados em texto leve com chaves de repetição e marcações litúrgicas).
+  * **`data/user_1.db`, `data/user_2.db`, ... *(geração automática)*:** Todos os novos louvores criados ou importados pelo operador são gravados em bancos separados de usuário com limite de **80 MB** por arquivo; ao atingir esse tamanho, o sistema cria automaticamente o próximo arquivo sequencial e preserva todos eles nas atualizações.
+* **Editor Estruturado Slide a Slide (`js/modules/hymn_editor.js`):** Edição granular de cada slide com papéis litúrgicos (`Estrofe`, `CORO`, `FINAL`, `Instrumentos`) e anotações gráficas de repetição e vozes (`BIS`, `2X`, `3X`, `4X`, `[H]`, `[M]`), além de proteção automática da estrutura visual em slides animados de CIA (`role="rich"`).
 * **Módulo Integrado de Importação/Atualização via PPTX:** Dentro de **Configurações → Coletânea PPTX**, permite:
   * **Atualizar Coletânea Principal** enviando um `.pptx` oficial (Slide 1 com índice e demais slides com letras e chaves gráficas), preservando louvores customizados pelo usuário.
-  * **Importar Novo Louvor em PPTX Separado** diretamente para qualquer pasta escolhida, tanto no [`ProjecaoICM.exe`](ProjecaoICM.exe) (parser nativo C# sem Python) quanto no `server.js`.
+  * **Importar Novo Louvor em PPTX Separado** diretamente para qualquer pasta escolhida (gravado nos shards `data/user_*.db`), tanto no [`ProjecaoICM.exe`](ProjecaoICM.exe) (parser nativo C# sem Python) quanto no `server.js`.
 
-### 2. Executável Windows 100% Autônomo e Zero-Download (`ProjecaoICM.exe`)
-* **Todas as Dependências Embutidas:** O [`ProjecaoICM.exe`](ProjecaoICM.exe) empacota internamente todo o painel web, CSS/Bootstrap, FontAwesome local, bibliotecas JS, fontes tipográficas, imagens/chaves gráficas, textos bíblicos (`ACF` e `NVI`), banco SQLite `coletanea.db`, importador nativo de PPTX e gerador de QR Code offline — rodando em qualquer PC Windows sem precisar baixar nada nem instalar Node.js ou Python.
-* **Gerenciamento de Porta, PIN Persistente & Atualização Segura:** Controle visual da porta HTTP (`server_settings.json`), persistência da ativação/desativação do PIN, log rotativo de 5 dias (`projecao_icm_log.txt`) e atualizador direto via GitHub preservando `data/coletanea.db` e configurações.
+### 2. Executável Windows Leve & Pacote Portátil (`ProjecaoICM.exe` + `data/`)
+* **Interface e Dependências Embutidas (~6,2 MB):** O [`ProjecaoICM.exe`](ProjecaoICM.exe) empacota internamente todo o painel web, CSS/Bootstrap, FontAwesome local, bibliotecas JS, fontes tipográficas, imagens/chaves gráficas, textos bíblicos (`ACF` e `NVI`), importador nativo de PPTX e gerador de QR Code offline — rodando em qualquer PC Windows sem precisar instalar Node.js ou Python.
+* **Bancos Externos Obrigatórios ao Lado do `.exe`:** Os arquivos `.db` das coletâneas ficam **fora** do executável dentro da pasta **`data/`** (`coletanea.db`, `cias_part1.db`, `cias_part2.db`, `cias_sem_animacao.db` e eventuais `user_*.db`). Ao mover ou copiar o aplicativo para outro computador, **leve sempre a pasta `data/` junto com o `ProjecaoICM.exe`**.
+* **Gerenciamento de Porta, PIN Persistente & Atualização Segura:** Controle visual da porta HTTP (`server_settings.json`), persistência da ativação/desativação do PIN, log rotativo de 5 dias (`projecao_icm_log.txt`) e atualizador direto via GitHub preservando configurações, logs e bancos `data/user_*.db`.
 
 ### 3. Sincronização de Aspect Ratio, Responsividade & Controle Mobile com Bíblia
 * **Aspect Ratio Automático da Pré-visualização:** Sincroniza proporcionalmente com o telão físico (`16:9`, `4:3`, `16:10`), mantendo proporção fiel dos textos na miniatura e sem truncamentos em monitores menores.
@@ -65,7 +69,7 @@ Painel do Operador
 * **Busca Otimizada de Louvores por Título:** Localiza louvores estritamente pelo título ou número (sem misturar com o texto interno da letra), garantindo resultados diretos e precisos no acervo. Mídias e avisos permanecem pesquisáveis por nome e conteúdo.
 * **Mecanismo de Busca na Bíblia (ACF e NVI):** Campo de busca integrado na aba Bíblia que permite localizar instantaneamente qualquer versículo por termos e palavras-chave (ex: `amor nunca falha`, `pastor nada me faltara`) ou por referências abreviadas (ex: `Sl 23`, `João 3:16`, `1co 13:4-7`, `Ap 22:20`), com destaque visual dos termos, navegação automática nas listas e botão de adição direta (`+ Projetar`).
 * **Carga Bíblica Sob Demanda:** Bases `bible/acf.js` e `bible/nvi.js` carregadas somente ao utilizar recursos bíblicos, mantendo abertura ágil do painel.
-* **Banco de Dados & Cache Offline:** Persistência direta no SQLite ([`data/coletanea.db`](data/coletanea.db)) via `/api/db/*` com espelhamento em `IndexedDB` (`HymnDB` / `MediaDB`).
+* **Banco de Dados & Cache Offline:** Persistência direta nos bancos SQLite da pasta `data/` (`coletanea.db`, `cias_part1.db`, `cias_part2.db`, `cias_sem_animacao.db` e `user_*.db`) via `/api/db/*` (com imagens das CIAs servidas em `/api/db/asset`) e cache em `IndexedDB` (`HymnDB` / `MediaDB`).
 * Código organizado em módulos especializados:
   * [`js/modules/storage.js`](js/modules/storage.js): Camada `HymnDB` (SQLite + IndexedDB), `MediaDB` e construtor HTML estruturado de slides/chaves.
   * [`js/modules/hymn_editor.js`](js/modules/hymn_editor.js): Editor visual de louvores slide a slide com anotações gráficas (`BIS`, `2X..6X`, `[H]`, `[M]`).
@@ -80,7 +84,7 @@ Painel do Operador
 ## 🛠️ Tecnologias Utilizadas
 
 * **HTML5 / CSS3 / JavaScript Moderno (ES6+)**
-* **SQLite (`data/coletanea.db` + `winsqlite3.dll`):** Banco relacional de alto desempenho para louvores, slides e chaves gráficas.
+* **SQLite (Multi-Banco em `data/` + `winsqlite3.dll`):** Bancos relacionais de alto desempenho para a Coletânea Principal, CIAs Animada (dividida em 2 partes), CIAs Sem Animação e shards de usuário (`user_*.db` até `80 MB`).
 * **Desktop Autônomo C# / .NET Framework 4.x:** Servidor HTTP/SSE nativo, importador PPTX nativo, QR Code offline e interface tray.
 * **Node.js (Módulos Nativos) & Python Stdlib (`tools/`):** Alternativa multiplataforma opcional para rodar via `node server.js`.
 * **Reveal.js, Bootstrap 4, jQuery 3.3.1 & FontAwesome 5:** Todos embarcados localmente (zero dependência externa em nuvem).
@@ -101,15 +105,29 @@ Painel do Operador
 
 ## 📖 Como Usar
 
-### 1. Executável Desktop Windows (`ProjecaoICM.exe`) — Recomendado
-1. Dê um duplo clique em [`ProjecaoICM.exe`](ProjecaoICM.exe) (com o ícone oficial da Igreja Cristã Maranata).
-2. O aplicativo inicia automaticamente o servidor local embutido *(sem exigir instalação do Node.js)*, abre o Painel de Controle e o **Telão** (`view.html`), exibe o **QR Code**, o link e o **PIN** do Controle Wi-Fi direto em sua janela e mantém o ícone disponível na barra de tarefas e na bandeja do sistema.
-3. O executável também funciona de forma **portátil e autônoma** caso seja copiado sozinho para outra pasta ou outro computador Windows (extrai automaticamente os recursos em `%LocalAppData%\ProjecaoICM\app`).
+### 1. Executável Desktop Windows (`ProjecaoICM-Windows.zip`) — Recomendado
+
+> **⚠️ Requisito Obrigatório dos Bancos de Dados:** Os louvores ficam armazenados na pasta **`data/`** externa ao executável. Para que todas as coletâneas apareçam no sistema, o `ProjecaoICM.exe` **precisa estar na mesma pasta que a subpasta `data/`** contendo os arquivos `.db`:
+> ```text
+> ProjecaoICM-Windows/
+> ├── ProjecaoICM.exe
+> ├── README.md
+> └── data/
+>     ├── coletanea.db          (Coletânea Principal 2027)
+>     ├── cias_part1.db         (CIAs Animada - Parte 1)
+>     ├── cias_part2.db         (CIAs Animada - Parte 2)
+>     ├── cias_sem_animacao.db  (CIAs Sem Animação)
+>     └── user_1.db             (Criado automaticamente ao adicionar novos louvores — até 80 MB por arquivo)
+> ```
+
+1. Na aba **Releases** do GitHub, baixe o pacote **`ProjecaoICM-Windows.zip`** e **extraia todo o conteúdo** mantendo o [`ProjecaoICM.exe`](ProjecaoICM.exe) junto da pasta `data/`. *(Não execute o `.exe` diretamente de dentro do `.zip` sem extrair e não copie o `.exe` sozinho sem a pasta `data/`).*
+2. Dê um duplo clique em [`ProjecaoICM.exe`](ProjecaoICM.exe) (com o ícone oficial da Igreja Cristã Maranata).
+3. O aplicativo inicia automaticamente o servidor local embutido *(sem exigir instalação do Node.js ou Python)*, lê automaticamente os bancos na pasta `data/`, extrai os arquivos de interface para `%LocalAppData%\ProjecaoICM\app`, abre o Painel de Controle e o **Telão** (`view.html`), exibe o **QR Code**, o link e o **PIN** do Controle Wi-Fi direto em sua janela e mantém o ícone disponível na barra de tarefas e na bandeja do sistema.
 
 ### 2. Modo Tradicional via Navegador ou Servidor Node.js
 1. Abra o arquivo [`index.html`](index.html) no navegador na tela de controle do operador *(ou execute `node server.js` no terminal caso esteja usando o **[Node.js LTS](https://nodejs.org/dist/v26.13.0/node-v26.13.0-x64.msi)** para habilitar o controle pelo celular sem o `.exe`)*.
 2. O sistema abrirá **automaticamente** a janela do Telão ([`view.html`](view.html)) ao iniciar *(caso o navegador bloqueie o pop-up automático na primeira execução, autorize pop-ups para o endereço ou clique em **Abrir Telão agora** no aviso exibido)*. Arraste a janela para o projetor/TV e pressione **F11** para tela cheia.
-3. No painel esquerdo, dê um **duplo clique** sobre qualquer hino, aviso ou mídia (ou selecione versículos nas abas **Bíblia** / **Edição da Bíblia**) para enviar à fila de projeção. As alterações nos louvores são gravadas automaticamente no banco relacional [`data/coletanea.db`](data/coletanea.db).
+3. No painel esquerdo, dê um **duplo clique** sobre qualquer hino, aviso ou mídia (ou selecione versículos nas abas **Bíblia** / **Edição da Bíblia**) para enviar à fila de projeção. Edições em louvores existentes atualizam seus respectivos bancos e **novos louvores criados ou importados** são gravados automaticamente em `data/user_1.db` (rotacionando para `user_2.db`, `user_3.db`, ... ao atingir `80 MB`).
 4. Para atualizar a Coletânea Principal com um novo `.pptx` oficial ou importar louvores avulsos em `.pptx`, acesse **Configurações → Coletânea PPTX**.
 5. Na aba **Ao Vivo**, clique nos slides ou utilize as setas do teclado para conduzir o culto.
 
@@ -143,10 +161,10 @@ Atalho | Ação
 O repositório possui pipeline completo de CI/CD configurado em [`.github/workflows/build-and-release.yml`](.github/workflows/build-and-release.yml):
 
 * **🧪 Testes de Integridade (Linux):** A cada *push* ou *pull request*, executa a suíte automatizada ([`test/test_suite.js`](test/test_suite.js)), validando a sintaxe de todos os módulos JavaScript, integridade das páginas HTML, funcionamento do parser de referências bíblicas, índice de busca e estrutura dos louvores no banco [`data/coletanea.db`](data/coletanea.db).
-* **🪟 Compilação do Executável Windows (ProjecaoICM.exe):** Em ambiente Windows (`windows-latest`), compila o executável oficial com o compilador C# nativo (`csc.exe` do .NET Framework 4.8), embutindo o ícone oficial da Igreja Cristã Maranata e o pacote zip com todas as dependências da aplicação.
-* **🛡️ Autoteste Automatizado (`--self-test`):** Executa em processo os testes de integridade dos ícones Win32, extração portátil completa, rotas HTTP/SSE, SQLite, importador PPTX e gerador de QR Code.
-* **🔒 Checksum SHA-256 e Artefatos:** Gera automaticamente o hash criptográfico `SHA256SUMS.txt` e disponibiliza o executável compilado para download na aba **Actions** por 30 dias.
-* **🚀 Publicação Automática de Releases:** Ao publicar uma tag de versão (ex: `git tag v3.0 && git push origin v3.0`) ou acionar manualmente via **Run workflow**, o GitHub Actions cria automaticamente uma nova Release no GitHub com os binários e hashes anexados.
+* **🪟 Compilação & Empacotamento (`ProjecaoICM-Windows.zip`):** Em ambiente Windows (`windows-latest`), compila o [`ProjecaoICM.exe`](ProjecaoICM.exe) com o compilador C# nativo (`csc.exe` do .NET Framework 4.8) — embutindo o ícone oficial e a interface sem incluir os `.db` — e empacota `ProjecaoICM.exe`, `README.md` e a pasta `data/` (`coletanea.db`, `cias_part1.db`, `cias_part2.db` e `cias_sem_animacao.db`) no arquivo **`ProjecaoICM-Windows.zip`**.
+* **🛡️ Autoteste Automatizado (`--self-test`):** Executa em processo os testes de integridade dos ícones Win32, extração portátil sem `.db` embutidos, rotas HTTP/SSE, multi-banco SQLite (fusão `cias_part*`, `cias_sem_animacao.db`, `/api/db/asset` e rotação `user_1.db -> user_2.db`), importador PPTX e gerador de QR Code.
+* **🔒 Checksum SHA-256 e Artefatos:** Gera automaticamente o hash criptográfico `SHA256SUMS.txt` para o `.zip`, `.exe` e bancos `.db` e disponibiliza os artefatos para download na aba **Actions** por 30 dias.
+* **🚀 Publicação Automática de Releases:** Ao publicar uma tag de versão (ex: `git tag v3.0 && git push origin v3.0`) ou acionar manualmente via **Run workflow**, o GitHub Actions cria/atualiza automaticamente a Release no GitHub com **`ProjecaoICM-Windows.zip`** e `SHA256SUMS.txt` anexados.
 
 ### 🛠️ Comandos Úteis e Compilação Manual
 
@@ -164,7 +182,7 @@ A compilação do executável [`ProjecaoICM.exe`](ProjecaoICM.exe) utiliza o com
   ```
   O script executa os seguintes passos automáticos:
   1. Compila o gerador de ícones `Gerar_Icone_ICM.cs` e gera o `imagens/ProjecaoICM.ico` multicamada (16x16, 32x32, 48x48, 64x64, 128x128 e 256x256).
-  2. Compacta a aplicação web (`index.html`, `view.html`, `obs.html`, `controle.html`, `bible`, `css`, `data`, `fontes`, `imagens`, `js`) em `app_bundle.zip`.
+  2. Compacta os arquivos estáticos da aplicação (`index.html`, `view.html`, `obs.html`, `controle.html`, `bible`, `css`, `fontes`, `imagens`, `js` — mantendo os arquivos `*.db` fora do executável na pasta `data/`) em `app_bundle.zip`.
   3. Compila `desktop/ProjecaoICM.cs` em `ProjecaoICM.exe` com ícone Win32 e bundle embutido como `resource`.
 
 * **Via PowerShell puro (sem Node.js instalado):**
