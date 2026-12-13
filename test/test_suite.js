@@ -3,6 +3,7 @@
 // Executável tanto localmente quanto no GitHub Actions (CI/CD)
 // =====================================================================
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const assert = require('assert');
 const { execFileSync } = require('child_process');
@@ -1089,7 +1090,7 @@ runTest('Inclusão do AppLogger e rotas /api/log + reciclagem em server.js', () 
   try {
     const logger = serverMod.createSystemLogger(tmpLogDir);
     fs.writeFileSync(
-      logger.LogPath || path.join(tmpLogDir, 'projecao_icm_log.txt'),
+      logger.logPath || path.join(tmpLogDir, 'projecao_icm_log.txt'),
       '# ===== PROJECAO ICM v3.0 =====\n# LOG_CREATED_AT=' + new Date(Date.now() - (6 * 86400 * 1000)).toISOString() + '\n# RECYCLE_DAYS=5\nantigo\n',
       'utf8'
     );

@@ -101,7 +101,7 @@ function broadcastCommand(action, payload) {
     }
 
     // 4. Snapshot leve para OBS / janelas da mesma origem via localStorage
-    if (action === 'RELOAD_SLIDES' || action === 'CHANGE_SLIDE' || action === 'BLACKOUT' || action === 'FREEZE' || action === 'COUNTDOWN_STATE') {
+    if (typeof localStorage !== 'undefined' && (action === 'RELOAD_SLIDES' || action === 'CHANGE_SLIDE' || action === 'BLACKOUT' || action === 'FREEZE' || action === 'COUNTDOWN_STATE')) {
         try {
             var countdownSnapshot = countdownState ? Object.assign({}, countdownState) : null;
             if (countdownSnapshot) {
