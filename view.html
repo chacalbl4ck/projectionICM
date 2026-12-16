@@ -136,8 +136,9 @@
         var scaleW = maxW / textW;
         var scaleH = maxH / textH;
         var scale = Math.min(scaleW, scaleH);
-        if (scale < 1.0 && scale >= 0.45) {
-          verseText.style.transform = 'scale(' + scale.toFixed(3) + ')';
+        if (scale < 1.0) {
+          var clampedScale = Math.max(0.30, scale);
+          verseText.style.transform = 'scale(' + clampedScale.toFixed(3) + ')';
         }
       }
     }
@@ -486,6 +487,12 @@
       // Canvas do Reveal tem largura fixa 1920px (1vw em 1920px = 19.2px).
       // Usar px no .reveal/.slides garante proporção idêntica no telão e no iframe miniatura.
       $('.reveal, .reveal .slides').css("font-size", (size * 19.2).toFixed(1) + "px");
+      // Referência bíblica (.scripturetitle) fica fora de .slides (sem transform scale do Reveal),
+      // portanto escala em vw/vh proporcional ao tamanho da janela/iframe.
+      var refVw = (size * 0.6);
+      var refVh = (refVw * 16 / 9);
+      document.documentElement.style.setProperty('--scripture-title-vw', refVw.toFixed(3));
+      document.documentElement.style.setProperty('--scripture-title-vh', refVh.toFixed(3));
       setTimeout(fitTextToSlide, 50);
     }
 
@@ -1330,6 +1337,13 @@
             }), "*");
           } catch (e) {}
         }
+      } else if (window.parent && window.parent !== window && typeof window.parent.postMessage === 'function') {
+        try {
+          window.parent.postMessage(JSON.stringify({
+            action: 'REQUEST_SLIDES',
+            timestamp: Date.now()
+          }), "*");
+        } catch (e) {}
       }
     }
 

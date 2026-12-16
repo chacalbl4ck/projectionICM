@@ -1259,6 +1259,12 @@ runTest('Persistência SQLite e sincronização DOM/IndexedDB para pastas e louv
 
   const dbCli = fs.readFileSync(path.join(root, 'tools', 'db_cli.py'), 'utf8');
   assert(dbCli.includes('delete_collection') && dbCli.includes('rename_collection'), 'tools/db_cli.py deve implementar delete_collection e rename_collection');
+
+  const viewCss = fs.readFileSync(path.join(root, 'css', 'view.css'), 'utf8');
+  assert(viewCss.includes('.reveal .scripturetitle') && viewCss.includes('--scripture-title-vw') && viewCss.includes('.reveal .scripturetitle small'), 'view.css deve escalar .scripturetitle proporcionalmente ao viewport do iframe/telão');
+
+  const viewHtmlCheck = fs.readFileSync(path.join(root, 'view.html'), 'utf8');
+  assert(viewHtmlCheck.includes('--scripture-title-vw') && viewHtmlCheck.includes('REQUEST_SLIDES'), 'view.html deve atualizar escala da referência bíblica e sincronizar prévia ao carregar');
 });
 
 console.log('\n==================================================');

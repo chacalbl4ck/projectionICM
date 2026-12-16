@@ -446,15 +446,24 @@ html.scriptures p{
   line-height: 1.3;
 }
 
-.scripturetitle{
+.reveal .scripturetitle{
   bottom: 1.5vh;
-  left: 5vh;
+  left: 2.5vw;
   position: absolute;
   display: none;
+  font-size: calc(var(--scripture-title-vw, 2.4) * 1vw);
+  font-size: min(calc(var(--scripture-title-vw, 2.4) * 1vw), calc(var(--scripture-title-vh, 4.27) * 1vh));
+  line-height: 1.2;
   text-decoration: underline;
+  white-space: nowrap;
+  max-width: 92vw;
+  overflow: hidden;
+  text-overflow: ellipsis;
   z-index: 3;
 }
-.scripturetitle small{
+.reveal .scripturetitle small{
+  font-size: 1em;
+  line-height: 1.2;
   text-decoration: underline;
 }    
 
