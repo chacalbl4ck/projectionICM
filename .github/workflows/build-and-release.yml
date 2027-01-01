@@ -95,15 +95,22 @@ jobs:
           retention-days: 30
 
   release:
-    name: 🚀 Publicar Release no GitHub
+    name: 🚀 Publicar ou Atualizar Release no GitHub
     needs: build-windows
-    if: startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' || (github.event_name == 'workflow_dispatch' && inputs.create_release == true)
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.create_release == false) && (startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' || github.event_name == 'workflow_dispatch') }}
     runs-on: windows-latest
     permissions:
       contents: write
     steps:
-      - name: Checkout do Repositório
+      - name: Checkout Completo do Repositório (Histórico Git)
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Configurar Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
 
       - name: Identificar Versão e Tag da Release
         id: get_version
@@ -123,14 +130,8 @@ jobs:
         with:
           name: ProjecaoICM-Windows
 
-      - name: Criar ou Atualizar GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ steps.get_version.outputs.tag }}
-          name: "Projeção ICM ${{ steps.get_version.outputs.tag }}"
-          files: |
-            ProjecaoICM-Windows.zip
-            SHA256SUMS.txt
-          generate_release_notes: true
-          draft: false
-          prerelease: false
+      - name: Gerenciar Releases (Apagar Antigas / Incremental na Mesma Versão)
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ steps.get_version.outputs.tag }}
+        run: node .github/scripts/manage_release.js

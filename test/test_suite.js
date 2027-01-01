@@ -1419,6 +1419,43 @@ runTest('Remoção de arquivos e dependências antigas não utilizadas', () => {
   assert(coreJs.includes('Informações do Sistema') && coreJs.includes('aboutCommitHash'), 'Modal Sobre deve exibir Informações do Sistema com commit');
 });
 
+runTest('Workflow GitHub: limpeza de releases antigos e atualização incremental na mesma versão', () => {
+  const wfYml = fs.readFileSync(path.join(root, '.github', 'workflows', 'build-and-release.yml'), 'utf8');
+  assert(wfYml.includes('fetch-depth: 0'), 'Job release deve usar fetch-depth: 0 para ler histórico completo de commits');
+  assert(wfYml.includes('.github/scripts/manage_release.js'), 'Workflow deve delegar gestão de releases ao script manage_release.js');
+
+  const mrPath = path.join(root, '.github', 'scripts', 'manage_release.js');
+  execFileSync(process.execPath, ['-c', mrPath], { stdio: 'ignore' });
+  const mr = require(mrPath);
+
+  const body1 = mr.buildNewReleaseBody({
+    tag: 'v3.0',
+    commits: [{ sha: '1111111abcdef', shortSha: '1111111', author: 'Caio', date: '2027-01-01', subject: 'Versão inicial 3.0', body: 'Detalhe A' }],
+    headSha: '1111111abcdef',
+    shortHead: '1111111',
+    checksumsText: 'AAA  ProjecaoICM-Windows.zip',
+    repoSlug: 'chacalbl4ck/projectionICMv2',
+    prevTag: 'v2.9'
+  });
+  assert(body1.includes('Mudanças incluídas desde `v2.9`') && body1.includes('Versão inicial 3.0') && body1.includes('Detalhe A'), 'Nova release deve listar mudanças');
+  assert.strictEqual(mr.extractRecordedCommit(body1), '1111111abcdef', 'Marcador de commit deve ser extraído da descrição');
+
+  const body2 = mr.buildIncrementalReleaseBody({
+    existingBody: body1,
+    tag: 'v3.0',
+    newCommits: [{ sha: '2222222abcdef', shortSha: '2222222', author: 'Caio', date: '2027-01-02', subject: 'Correção UI incremental', body: '' }],
+    prevSha: '1111111abcdef',
+    headSha: '2222222abcdef',
+    shortHead: '2222222',
+    checksumsText: 'BBB  ProjecaoICM-Windows.zip',
+    repoSlug: 'chacalbl4ck/projectionICMv2'
+  });
+  assert(body2.includes('Versão inicial 3.0') && body2.includes('Correção UI incremental'), 'Atualização na mesma versão deve preservar descrição anterior e anexar novas mudanças');
+  assert(body2.includes('Novas alterações (1111111 → 2222222'), 'Bloco incremental deve exibir intervalo de commits');
+  assert(body2.includes('BBB  ProjecaoICM-Windows.zip') && !body2.includes('AAA  ProjecaoICM-Windows.zip'), 'Checksums devem refletir apenas o novo build');
+  assert.strictEqual(mr.extractRecordedCommit(body2), '2222222abcdef', 'Marcador de commit deve avançar para o novo commit');
+});
+
 console.log('\n==================================================');
 if (failures === 0) {
   console.log('✅ \x1b[32mTODOS OS TESTES PASSARAM COM SUCESSO!\x1b[0m');
