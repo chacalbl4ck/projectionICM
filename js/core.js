@@ -1244,6 +1244,7 @@ $(document).ready(function() {
 
     $('#btnApplyFixedTelaoScreen').off('click').on('click', function() {
         var val = parseInt($('#selectFixedTelaoScreen').val(), 10) || 0;
+        if (window.AppLogger) window.AppLogger.info('SCREEN', 'Monitor fixo do Telão alterado via Configurações', 'tela=' + val);
         fetch('/api/screens', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },

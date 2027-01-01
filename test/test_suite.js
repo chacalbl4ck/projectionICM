@@ -1074,8 +1074,8 @@ runTest('Interface e comando ADD_BIBLE_PASSAGE no controle.html e remote.js', ()
   assert(remoteJs.includes('adicionarBibliaRemotaAFila'), 'remote.js deve implementar adicionarBibliaRemotaAFila');
 });
 
-// 17. Validação do Sistema de Log Unificado (projecao_icm_log.txt, reciclagem de 5 dias)
-console.log('\n17) Validação do Sistema de Log Unificado (5 dias):');
+// 17. Validação do Sistema de Log Unificado (projecao_icm_log.txt, reciclagem de 10 dias)
+console.log('\n17) Validação do Sistema de Log Unificado (10 dias):');
 
 runTest('Inclusão do AppLogger e rotas /api/log + reciclagem em server.js', () => {
   assert(fs.existsSync(path.join(root, 'js', 'modules', 'logger.js')), 'js/modules/logger.js deve existir');
@@ -1091,11 +1091,13 @@ runTest('Inclusão do AppLogger e rotas /api/log + reciclagem em server.js', () 
     const logger = serverMod.createSystemLogger(tmpLogDir);
     fs.writeFileSync(
       logger.logPath || path.join(tmpLogDir, 'projecao_icm_log.txt'),
-      '# ===== PROJECAO ICM v3.0 =====\n# LOG_CREATED_AT=' + new Date(Date.now() - (6 * 86400 * 1000)).toISOString() + '\n# RECYCLE_DAYS=5\nantigo\n',
+      '# ===== PROJECAO ICM v3.0 =====\n# LOG_CREATED_AT=' + new Date(Date.now() - (11 * 86400 * 1000)).toISOString() + '\n# RECYCLE_DAYS=10\nantigo\n',
       'utf8'
     );
     const recycled = logger.recycleIfExpired();
-    assert(recycled === true, 'Logger de server.js deve reciclar arquivo com mais de 5 dias');
+    assert(recycled === true, 'Logger de server.js deve reciclar arquivo com mais de 10 dias');
+    const srvCode = fs.readFileSync(path.join(root, 'server.js'), 'utf8');
+    assert(srvCode.includes('Array.isArray(body.entries)') && srvCode.includes('# RECYCLE_DAYS=10'), 'server.js deve processar lote entries[] e usar retenção de 10 dias');
     const dec = serverMod.decryptEmbeddedToken();
     const hex = crypto.createHash('sha256').update(dec, 'utf8').digest('hex');
     assert(hex === 'aee7d9d1c996c96069e8f1920ee67fd462cc81e256779b0a840aaa591cc5d259', 'Token descriptografado deve corresponder ao SHA-256 esperado');
@@ -1462,6 +1464,8 @@ runTest('Desktop WebView: abertura direta do Telão sem pop-up, tela fixa e ence
   assert(csCode.includes('/api/open-telao') && csCode.includes('/api/screens'), 'ProjecaoICM.cs deve expor rotas /api/open-telao e /api/screens');
   assert(csCode.includes('DisplaySettingsChanged') && csCode.includes('ShutdownEntireSystem'), 'ProjecaoICM.cs deve reagir a novos monitores e encerrar todo o sistema em conjunto');
   assert(csCode.includes('index.html?desktop=1') && csCode.includes('OpenOrFocusTelao'), 'ProjecaoICM.cs deve iniciar Painel ?desktop=1 e Telão diretamente');
+  assert(csCode.includes('_cmbTelaoScreen.DroppedDown') && csCode.includes('_hostSseEverConnected'), 'Watchdog desktop não deve encerrar o sistema com lista suspensa aberta ou SSE ativo');
+  assert(csCode.includes('# RECYCLE_DAYS=10') && csCode.includes('RetentionDays = 10'), 'Logger C# deve reciclar a cada 10 dias');
 
   const projJs = fs.readFileSync(path.join(root, 'js', 'modules', 'projection.js'), 'utf8');
   assert(projJs.includes('isDesktopWebViewMode') && projJs.includes('/api/open-telao'), 'projection.js não deve cair no alerta de pop-up em modo desktop WebView');

@@ -314,7 +314,7 @@ namespace ProjecaoICMDesktop
 
     public class SystemFileLogger
     {
-        private const int RetentionDays = 5;
+        private const int RetentionDays = 10;
         private readonly string _logPath;
         private readonly object _sync = new object();
 
@@ -330,7 +330,7 @@ namespace ProjecaoICMDesktop
         {
             return "# ===== PROJECAO ICM v3.0 - LOG DO SISTEMA =====\r\n" +
                    "# LOG_CREATED_AT=" + utcNow.ToString("o") + "\r\n" +
-                   "# RECYCLE_DAYS=5\r\n";
+                   "# RECYCLE_DAYS=10\r\n";
         }
 
         public bool RecycleIfExpired()
@@ -373,7 +373,7 @@ namespace ProjecaoICMDesktop
 
                     if ((now - createdAt).TotalDays >= RetentionDays)
                     {
-                        File.WriteAllText(_logPath, BuildHeader(now) + "[" + now.ToString("o") + "] [INFO] [LOGGER] Log reciclado automaticamente apos 5 dias.\r\n", Encoding.UTF8);
+                        File.WriteAllText(_logPath, BuildHeader(now) + "[" + now.ToString("o") + "] [INFO] [LOGGER] Log reciclado automaticamente apos 10 dias.\r\n", Encoding.UTF8);
                         return true;
                     }
                     return false;
@@ -6919,6 +6919,7 @@ namespace ProjecaoICMDesktop
         private System.Windows.Forms.Timer _desktopWatchdogTimer;
         private IntPtr _painelHwnd = IntPtr.Zero;
         private bool _painelEverSeen = false;
+        private bool _hostSseEverConnected = false;
         private int _painelMissingTicks = 0;
         private int _lastKnownScreenCount = -1;
         private volatile bool _isShuttingDown = false;
@@ -7144,14 +7145,26 @@ namespace ProjecaoICMDesktop
             _cmbTelaoScreen.ForeColor = Color.White;
             _cmbTelaoScreen.FlatStyle = FlatStyle.Flat;
             _cmbTelaoScreen.SelectedIndexChanged += delegate {
-                if (_updatingScreensCombo) return;
-                int chosen = Math.Max(0, _cmbTelaoScreen.SelectedIndex);
-                _server.TelaoScreenNumber = chosen;
-                ApplyFixedScreenPlacement(true);
+                if (_updatingScreensCombo || _isShuttingDown || this.IsDisposed) return;
+                try
+                {
+                    int chosen = _cmbTelaoScreen.SelectedIndex;
+                    if (chosen < 0) return;
+                    _server.TelaoScreenNumber = chosen;
+                    if (_server.Logger != null) _server.Logger.Info("SCREEN", "Monitor fixo do Telão alterado na janela desktop", "tela=" + chosen);
+                    ApplyFixedScreenPlacement(true);
+                }
+                catch (Exception ex)
+                {
+                    if (_server != null && _server.Logger != null) _server.Logger.Error("SCREEN", "Erro ao selecionar monitor na lista suspensa", ex.ToString());
+                }
             };
 
             _btnMoveTelaoNow = MakeButton("Posicionar Agora", 400, 7, 134, 28, Color.FromArgb(37, 99, 235));
-            _btnMoveTelaoNow.Click += delegate { ApplyFixedScreenPlacement(true); };
+            _btnMoveTelaoNow.Click += delegate {
+                if (_server != null && _server.Logger != null) _server.Logger.Info("SCREEN", "Botão Posicionar Agora acionado", "tela=" + _server.TelaoScreenNumber);
+                ApplyFixedScreenPlacement(true);
+            };
 
             _lblTelaoScreenStatus = new Label();
             _lblTelaoScreenStatus.Location = new Point(542, 11);
@@ -7273,40 +7286,51 @@ namespace ProjecaoICMDesktop
 
         private void RefreshScreensCombo(bool forceUpdate)
         {
-            if (_cmbTelaoScreen == null) return;
-            Screen[] screens = DesktopWindowManager.GetOrderedScreens();
-            int curSaved = _server.TelaoScreenNumber;
-            if (!forceUpdate && _lastKnownScreenCount == screens.Length && _cmbTelaoScreen.Items.Count > 0)
+            if (_cmbTelaoScreen == null || _cmbTelaoScreen.IsDisposed || _isShuttingDown) return;
+            if (_cmbTelaoScreen.DroppedDown) return; // Nunca modifica o ComboBox enquanto a lista suspensa está aberta
+            try
             {
-                if (_cmbTelaoScreen.SelectedIndex != curSaved && curSaved < _cmbTelaoScreen.Items.Count)
+                Screen[] screens = DesktopWindowManager.GetOrderedScreens();
+                int curSaved = _server.TelaoScreenNumber;
+                if (!forceUpdate && _lastKnownScreenCount == screens.Length && _cmbTelaoScreen.Items.Count > 0)
                 {
-                    _updatingScreensCombo = true;
-                    _cmbTelaoScreen.SelectedIndex = curSaved;
-                    _updatingScreensCombo = false;
+                    if (!_cmbTelaoScreen.Focused && _cmbTelaoScreen.SelectedIndex != curSaved && curSaved < _cmbTelaoScreen.Items.Count)
+                    {
+                        _updatingScreensCombo = true;
+                        _cmbTelaoScreen.SelectedIndex = curSaved;
+                        _updatingScreensCombo = false;
+                    }
+                    return;
                 }
-                return;
-            }
-            _lastKnownScreenCount = screens.Length;
-            int maxChoices = Math.Max(Math.Max(4, screens.Length), curSaved);
+                _lastKnownScreenCount = screens.Length;
+                int maxChoices = Math.Max(Math.Max(4, screens.Length), curSaved);
 
-            _updatingScreensCombo = true;
-            _cmbTelaoScreen.Items.Clear();
-            _cmbTelaoScreen.Items.Add("Automático (Livre)");
-            for (int n = 1; n <= maxChoices; n++)
-            {
-                if (n <= screens.Length)
+                _updatingScreensCombo = true;
+                _cmbTelaoScreen.Items.Clear();
+                _cmbTelaoScreen.Items.Add("Automático (Livre)");
+                for (int n = 1; n <= maxChoices; n++)
                 {
-                    Screen sc = screens[n - 1];
-                    string pri = sc.Primary ? " Principal" : "";
-                    _cmbTelaoScreen.Items.Add(string.Format("Tela {0}{1} ({2}x{3})", n, pri, sc.Bounds.Width, sc.Bounds.Height));
+                    if (n <= screens.Length)
+                    {
+                        Screen sc = screens[n - 1];
+                        string pri = sc.Primary ? " Principal" : "";
+                        _cmbTelaoScreen.Items.Add(string.Format("Tela {0}{1} ({2}x{3})", n, pri, sc.Bounds.Width, sc.Bounds.Height));
+                    }
+                    else
+                    {
+                        _cmbTelaoScreen.Items.Add(string.Format("Tela {0} (Desconectada)", n));
+                    }
                 }
-                else
-                {
-                    _cmbTelaoScreen.Items.Add(string.Format("Tela {0} (Desconectada)", n));
-                }
+                _cmbTelaoScreen.SelectedIndex = (curSaved >= 0 && curSaved < _cmbTelaoScreen.Items.Count) ? curSaved : 0;
             }
-            _cmbTelaoScreen.SelectedIndex = (curSaved >= 0 && curSaved < _cmbTelaoScreen.Items.Count) ? curSaved : 0;
-            _updatingScreensCombo = false;
+            catch (Exception ex)
+            {
+                if (_server != null && _server.Logger != null) _server.Logger.Error("SCREEN", "Erro ao atualizar lista de monitores", ex.Message);
+            }
+            finally
+            {
+                _updatingScreensCombo = false;
+            }
         }
 
         private void UpdateScreenStatusLabel(Screen[] screens, int fixedNum)
@@ -7353,60 +7377,101 @@ namespace ProjecaoICMDesktop
             }
 
             string telaoUrl = string.Format("http://localhost:{0}/view.html", _server.Port);
+            if (_server != null && _server.Logger != null)
+            {
+                _server.Logger.Info("TELAO", "Abrindo janela do Telão via WebView", string.Format("monitorFixo={0}, detectado={1}", fixedNum, target != null ? target.DeviceName : "auto"));
+            }
             LaunchBrowser(telaoUrl, true, target, target != null);
             UpdateScreenStatusLabel(screens, fixedNum);
         }
 
         private void ApplyFixedScreenPlacement(bool forceFocusIfFound)
         {
-            int fixedNum = _server.TelaoScreenNumber;
-            Screen[] screens = DesktopWindowManager.GetOrderedScreens();
-            UpdateScreenStatusLabel(screens, fixedNum);
-            if (fixedNum <= 0 || screens.Length < fixedNum) return;
-
-            Screen target = screens[fixedNum - 1];
-            IntPtr telaoHwnd = DesktopWindowManager.FindTelaoWindow();
-            if (telaoHwnd != IntPtr.Zero)
+            try
             {
-                bool moved = DesktopWindowManager.MoveTelaoToScreenAndFullscreen(telaoHwnd, target);
-                if (moved || forceFocusIfFound)
+                int fixedNum = _server.TelaoScreenNumber;
+                Screen[] screens = DesktopWindowManager.GetOrderedScreens();
+                UpdateScreenStatusLabel(screens, fixedNum);
+                if (fixedNum <= 0 || screens.Length < fixedNum) return;
+
+                Screen target = screens[fixedNum - 1];
+                IntPtr telaoHwnd = DesktopWindowManager.FindTelaoWindow();
+                if (telaoHwnd != IntPtr.Zero)
                 {
-                    _lblTelaoScreenStatus.ForeColor = Color.FromArgb(52, 211, 153);
-                    _lblTelaoScreenStatus.Text = string.Format("Tela {0} em tela cheia", fixedNum);
+                    bool moved = DesktopWindowManager.MoveTelaoToScreenAndFullscreen(telaoHwnd, target);
+                    if (moved && _server != null && _server.Logger != null)
+                    {
+                        _server.Logger.Info("SCREEN", "Telão reposicionado em tela cheia automaticamente", string.Format("tela={0}, resolucao={1}x{2}", fixedNum, target.Bounds.Width, target.Bounds.Height));
+                    }
+                    if (moved || forceFocusIfFound)
+                    {
+                        _lblTelaoScreenStatus.ForeColor = Color.FromArgb(52, 211, 153);
+                        _lblTelaoScreenStatus.Text = string.Format("Tela {0} em tela cheia", fixedNum);
+                    }
                 }
+            }
+            catch (Exception ex)
+            {
+                if (_server != null && _server.Logger != null) _server.Logger.Error("SCREEN", "Erro ao posicionar Telão na tela fixa", ex.Message);
             }
         }
 
         private void RunDesktopWatchdogTick()
         {
-            if (_isShuttingDown) return;
+            if (_isShuttingDown || this.IsDisposed) return;
 
-            // 1. Verifica surgimento/alteração de monitores do Windows e encaixa o Telão na tela fixa
-            RefreshScreensCombo(false);
-            ApplyFixedScreenPlacement(false);
+            try
+            {
+                // 1. Verifica surgimento/alteração de monitores do Windows e encaixa o Telão na tela fixa
+                RefreshScreensCombo(false);
+                ApplyFixedScreenPlacement(false);
 
-            // 2. Se o WebView do Painel já abriu e depois foi fechado pelo usuário, encerra todo o sistema
-            IntPtr currentPainel = DesktopWindowManager.FindPainelWindow();
-            if (currentPainel != IntPtr.Zero && DesktopWindowManager.IsWindow(currentPainel))
-            {
-                _painelHwnd = currentPainel;
-                _painelEverSeen = true;
-                _painelMissingTicks = 0;
-            }
-            else if (_painelEverSeen)
-            {
-                if (_painelHwnd == IntPtr.Zero || !DesktopWindowManager.IsWindow(_painelHwnd))
+                // Não encerra enquanto o usuário interage com a lista suspensa da janela desktop
+                if (_cmbTelaoScreen != null && _cmbTelaoScreen.DroppedDown) return;
+
+                if (_server != null && _server.HostConnected)
                 {
-                    _painelMissingTicks++;
-                    if (_painelMissingTicks >= 2)
+                    _hostSseEverConnected = true;
+                }
+
+                // 2. Verifica se o WebView do Painel abriu e realmente foi fechado pelo usuário
+                IntPtr currentPainel = DesktopWindowManager.FindPainelWindow();
+                if (currentPainel != IntPtr.Zero && DesktopWindowManager.IsWindow(currentPainel))
+                {
+                    _painelHwnd = currentPainel;
+                    _painelEverSeen = true;
+                    _painelMissingTicks = 0;
+                    return;
+                }
+
+                // Só considera fechado se já vimos a janela E o cliente SSE de index.html desconectou completamente
+                if (_painelEverSeen && _hostSseEverConnected && _server != null && !_server.HostConnected)
+                {
+                    if (_painelHwnd == IntPtr.Zero || !DesktopWindowManager.IsWindow(_painelHwnd))
                     {
-                        if (_server != null && _server.Logger != null)
+                        _painelMissingTicks++;
+                        if (_painelMissingTicks >= 3)
                         {
-                            _server.Logger.Info("LIFECYCLE", "Painel WebView fechado pelo usuário — encerrando todo o sistema.", "");
+                            if (_server.Logger != null)
+                            {
+                                _server.Logger.Info("LIFECYCLE", "Painel WebView fechado pelo usuário — encerrando todo o sistema.", "");
+                            }
+                            ShutdownEntireSystem();
                         }
-                        ShutdownEntireSystem();
+                    }
+                    else
+                    {
+                        _painelMissingTicks = 0;
                     }
                 }
+                else
+                {
+                    _painelMissingTicks = 0;
+                }
+            }
+            catch (Exception ex)
+            {
+                if (_server != null && _server.Logger != null) _server.Logger.Error("WATCHDOG", "Erro no watchdog desktop", ex.Message);
             }
         }
 
@@ -8068,6 +8133,7 @@ namespace ProjecaoICMDesktop
 
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
+                Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
 
                 string webRoot = ResolveWebRoot();
                 SystemFileLogger sysLogger = new SystemFileLogger(webRoot);
@@ -8480,9 +8546,9 @@ namespace ProjecaoICMDesktop
                     string recycleLogDir = Path.Combine(tempRoot, "recycle_test");
                     SystemFileLogger expLogger = new SystemFileLogger(recycleLogDir);
                     Directory.CreateDirectory(recycleLogDir);
-                    File.WriteAllText(expLogger.LogPath, "# ===== PROJECAO ICM v3.0 =====\r\n# LOG_CREATED_AT=" + DateTime.UtcNow.AddDays(-6).ToString("o") + "\r\n# RECYCLE_DAYS=5\r\nantigo\r\n", Encoding.UTF8);
+                    File.WriteAllText(expLogger.LogPath, "# ===== PROJECAO ICM v3.0 =====\r\n# LOG_CREATED_AT=" + DateTime.UtcNow.AddDays(-11).ToString("o") + "\r\n# RECYCLE_DAYS=10\r\nantigo\r\n", Encoding.UTF8);
                     bool recycled = expLogger.RecycleIfExpired();
-                    AssertTrue(recycled && !File.ReadAllText(expLogger.LogPath).Contains("antigo"), "Log com > 5 dias deveria ser reciclado");
+                    AssertTrue(recycled && !File.ReadAllText(expLogger.LogPath).Contains("antigo"), "Log com > 10 dias deveria ser reciclado");
 
                     ServerSettingsManager.SaveSettings(tempRoot, 3155, false, false);
                     ServerSettings reRead = ServerSettingsManager.LoadSettings(tempRoot, false);

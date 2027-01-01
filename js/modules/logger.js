@@ -9,7 +9,7 @@
     var lastDedupeKey = '';
     var lastDedupeAt = 0;
     var LOCAL_STORAGE_KEY = 'icm_system_logs_v1';
-    var FIVE_DAYS_MS = 5 * 24 * 60 * 60 * 1000;
+    var TEN_DAYS_MS = 10 * 24 * 60 * 60 * 1000;
 
     function detectPageSource() {
         try {
@@ -82,7 +82,7 @@
             if (raw) {
                 try { store = JSON.parse(raw); } catch (e) { store = null; }
             }
-            if (!store || !store.cycleStart || (now - store.cycleStart) >= FIVE_DAYS_MS || !Array.isArray(store.entries)) {
+            if (!store || !store.cycleStart || (now - store.cycleStart) >= TEN_DAYS_MS || !Array.isArray(store.entries)) {
                 store = { cycleStart: now, entries: [] };
             }
             for (var i = 0; i < entries.length; i++) {

@@ -144,13 +144,13 @@ function shouldProcessUpdateEntryNode(relPath, opts) {
 
 function createSystemLogger(rootDir) {
     const logPath = path.join(path.resolve(rootDir || __dirname), 'projecao_icm_log.txt');
-    const RETENTION_MS = 5 * 24 * 60 * 60 * 1000;
+    const RETENTION_MS = 10 * 24 * 60 * 60 * 1000;
 
     function buildHeader(now) {
         return [
             '# ===== PROJECAO ICM v' + SYSTEM_VERSION + ' - LOG DO SISTEMA =====',
             '# LOG_CREATED_AT=' + now.toISOString(),
-            '# RECYCLE_DAYS=5',
+            '# RECYCLE_DAYS=10',
             ''
         ].join('\n');
     }
@@ -178,7 +178,7 @@ function createSystemLogger(rootDir) {
             } catch (e) {}
 
             if ((Date.now() - createdAtMs) >= RETENTION_MS) {
-                fs.writeFileSync(logPath, buildHeader(now) + '[' + now.toISOString() + '] [INFO] [LOGGER] Log reciclado automaticamente apos 5 dias.\n', 'utf8');
+                fs.writeFileSync(logPath, buildHeader(now) + '[' + now.toISOString() + '] [INFO] [LOGGER] Log reciclado automaticamente apos 10 dias.\n', 'utf8');
                 return true;
             }
             return false;
@@ -621,7 +621,7 @@ function createAppServer(options) {
             }
         }
 
-        // Registra eventos e erros vindos do frontend no projecao_icm_log.txt (com reciclagem de 5 dias)
+        // Registra eventos e erros vindos do frontend no projecao_icm_log.txt (com reciclagem de 10 dias)
         if (pathname === '/api/log' && req.method === 'POST') {
             if (!isLocalHost && !isRemoteAuthorized(req, parsedUrl)) {
                 return sendJson(res, 401, { ok: false, error: 'Não autorizado.' });
@@ -629,7 +629,18 @@ function createAppServer(options) {
             try {
                 const body = await readJsonBody(req, 32768);
                 if (sysLogger) {
-                    sysLogger.write(body.level || 'INFO', body.category || 'CLIENT', body.message || '', body.details || '');
+                    if (Array.isArray(body.entries)) {
+                        for (const entry of body.entries) {
+                            if (!entry) continue;
+                            const lvl = entry.level || 'INFO';
+                            const cat = entry.source ? ('CLIENT:' + entry.source) : (entry.category || 'CLIENT');
+                            const msg = entry.message || '';
+                            const det = entry.details || entry.url || '';
+                            if (msg || det) sysLogger.write(lvl, cat, msg, det);
+                        }
+                    } else if (body.message || body.details) {
+                        sysLogger.write(body.level || 'INFO', body.category || 'CLIENT', body.message || '', body.details || '');
+                    }
                 }
                 return sendJson(res, 200, { ok: true });
             } catch (e) {

@@ -494,6 +494,7 @@ window.atualizarStatusTelao = atualizarStatusTelao;
 function toggleBlackout(forceState) {
     isBlackout = (typeof forceState === 'boolean') ? forceState : !isBlackout;
     broadcastCommand('BLACKOUT', isBlackout);
+    if (window.AppLogger) window.AppLogger.info('CONTROL', 'Blackout ' + (isBlackout ? 'ATIVADO' : 'DESATIVADO'));
 
     var btn = $('#btnBlackout');
     var badge = $('#blackoutBadge');
@@ -515,6 +516,7 @@ function toggleBlackout(forceState) {
 function toggleFreeze(forceState) {
     isFrozen = (typeof forceState === 'boolean') ? forceState : !isFrozen;
     broadcastCommand('FREEZE', isFrozen);
+    if (window.AppLogger) window.AppLogger.info('CONTROL', 'Congelar Telão ' + (isFrozen ? 'ATIVADO' : 'DESATIVADO'));
 
     var btn = $('#btnFreeze');
     var badge = $('#freezeBadge');
