@@ -1182,6 +1182,10 @@ $(document).ready(function() {
                 .attr('title', 'Versão ' + (info.version || '3.0') + ' • Commit: ' + fullCommit + ' (' + branch + ') • ' + runtimeLabel)
                 .show();
         }
+        if (info.runtime === 'desktop-csharp') {
+            $('#desktopScreenPinCard').show();
+            carregarTelasFixasDesktop();
+        }
 
         var aboutCommitEl = $('#aboutCommitHash');
         if (aboutCommitEl.length) {
@@ -1194,6 +1198,61 @@ $(document).ready(function() {
             $('#aboutRuntimeEnv').text(runtimeLabel);
         }
     };
+
+    function renderizarOpcoesTelasDesktop(data) {
+        var sel = $('#selectFixedTelaoScreen');
+        if (!sel.length || !data || !data.ok) return;
+        var screens = Array.isArray(data.screens) ? data.screens : [];
+        var saved = parseInt(data.telaoScreenNumber, 10) || 0;
+        var maxOpts = Math.max(4, screens.length, saved);
+        sel.empty();
+        sel.append(new Option('Automático (Livre)', '0'));
+        for (var n = 1; n <= maxOpts; n++) {
+            var info = screens[n - 1];
+            var label = info
+                ? ('Tela ' + n + (info.primary ? ' Principal' : '') + ' (' + info.width + 'x' + info.height + ')')
+                : ('Tela ' + n + ' (Desconectada)');
+            sel.append(new Option(label, String(n)));
+        }
+        sel.val(String(saved));
+        var status = $('#fixedTelaoScreenStatus');
+        if (status.length) {
+            if (saved <= 0) {
+                status.text(screens.length + ' monitor(es) detectado(s)').removeClass('text-warning text-success').addClass('text-muted');
+            } else if (screens.length >= saved) {
+                status.text('Ativo na Tela ' + saved).removeClass('text-warning text-muted').addClass('text-success');
+            } else {
+                status.text('Aguardando Tela ' + saved + ' conectar...').removeClass('text-success text-muted').addClass('text-warning');
+            }
+        }
+    }
+
+    function carregarTelasFixasDesktop() {
+        if (!window.location || window.location.protocol.indexOf('http') !== 0) return;
+        fetch('/api/screens', { cache: 'no-store' })
+            .then(function(r) { return r.json(); })
+            .then(renderizarOpcoesTelasDesktop)
+            .catch(function() {});
+    }
+
+    $('#telap-tab').on('shown.bs.tab', function() {
+        if (window.APP_SYSTEM_INFO && window.APP_SYSTEM_INFO.runtime === 'desktop-csharp') {
+            $('#desktopScreenPinCard').show();
+            carregarTelasFixasDesktop();
+        }
+    });
+
+    $('#btnApplyFixedTelaoScreen').off('click').on('click', function() {
+        var val = parseInt($('#selectFixedTelaoScreen').val(), 10) || 0;
+        fetch('/api/screens', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ telaoScreenNumber: val })
+        })
+        .then(function(r) { return r.json(); })
+        .then(renderizarOpcoesTelasDesktop)
+        .catch(function() {});
+    });
 
     function carregarInfoSistemaSeNecessario(forcar) {
         if (window.APP_SYSTEM_INFO && !forcar) {

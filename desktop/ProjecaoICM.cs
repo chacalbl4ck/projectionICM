@@ -202,6 +202,7 @@ namespace ProjecaoICMDesktop
     {
         public int Port = 3000;
         public bool PinEnabled = true;
+        public int TelaoScreenNumber = 0; // 0 = Automatico/Livre; 1,2,3... = Tela fixa no Windows
     }
 
     public static class ServerSettingsManager
@@ -235,6 +236,11 @@ namespace ProjecaoICMDesktop
                 {
                     s.PinEnabled = (bool)dict["pinEnabled"];
                 }
+                if (dict.ContainsKey("telaoScreenNumber"))
+                {
+                    int sn = Convert.ToInt32(dict["telaoScreenNumber"]);
+                    if (sn >= 0 && sn <= 16) s.TelaoScreenNumber = sn;
+                }
                 return s;
             }
             catch
@@ -265,11 +271,19 @@ namespace ProjecaoICMDesktop
 
         public static void SaveSettings(string webRoot, int port, bool pinEnabled, bool saveToAppData)
         {
+            ServerSettings existing = LoadSettings(webRoot, saveToAppData);
+            SaveSettings(webRoot, port, pinEnabled, existing != null ? existing.TelaoScreenNumber : 0, saveToAppData);
+        }
+
+        public static void SaveSettings(string webRoot, int port, bool pinEnabled, int telaoScreenNumber, bool saveToAppData)
+        {
             int safePort = (port >= 1024 && port <= 65535) ? port : 3000;
+            int safeScreen = (telaoScreenNumber >= 0 && telaoScreenNumber <= 16) ? telaoScreenNumber : 0;
             Dictionary<string, object> payload = new Dictionary<string, object>
             {
                 { "port", safePort },
                 { "pinEnabled", pinEnabled },
+                { "telaoScreenNumber", safeScreen },
                 { "updatedAt", DateTime.UtcNow.ToString("o") }
             };
             string json = new JavaScriptSerializer().Serialize(payload);
@@ -4649,6 +4663,7 @@ namespace ProjecaoICMDesktop
         private Dictionary<string, object> _latestLibrary;
         private string _accessPin;
         private bool _pinEnabled;
+        private int _telaoScreenNumber;
         private bool _persistAppDataSettings = true;
 
         private TcpListener _listener;
@@ -4657,11 +4672,24 @@ namespace ProjecaoICMDesktop
         private int _port;
 
         public Action OnStatusChanged;
+        public Action OnOpenTelaoRequested;
+        public Action<int> OnScreenSettingChanged;
 
         public bool PersistAppDataSettings
         {
             get { return _persistAppDataSettings; }
             set { _persistAppDataSettings = value; }
+        }
+
+        public int TelaoScreenNumber
+        {
+            get { lock (_sync) { return _telaoScreenNumber; } }
+            set
+            {
+                int safeVal = (value >= 0 && value <= 16) ? value : 0;
+                lock (_sync) { _telaoScreenNumber = safeVal; }
+                ServerSettingsManager.SaveSettings(_rootDir, _port > 0 ? _port : 3000, _pinEnabled, safeVal, _persistAppDataSettings);
+            }
         }
 
         public SystemFileLogger Logger { get { return _logger; } }
@@ -4682,6 +4710,12 @@ namespace ProjecaoICMDesktop
             _hymnDb = new SqliteHymnRepository(_rootDir);
             _pinEnabled = pinEnabled;
             _accessPin = string.IsNullOrEmpty(fixedPin) ? GeneratePin() : fixedPin;
+            try
+            {
+                ServerSettings st = ServerSettingsManager.LoadSettings(_rootDir, true);
+                _telaoScreenNumber = st != null ? st.TelaoScreenNumber : 0;
+            }
+            catch { _telaoScreenNumber = 0; }
 
             _latestState = new Dictionary<string, object>
             {
@@ -5059,6 +5093,85 @@ namespace ProjecaoICMDesktop
                         { "ok", false }, { "error", "Dados inválidos." }
                     });
                 }
+                return;
+            }
+
+            if (pathName == "/api/open-telao" && req.Method == "POST")
+            {
+                if (!isLocalHost)
+                {
+                    SendJson(stream, 403, new Dictionary<string, object> {
+                        { "ok", false }, { "error", "Acesso permitido apenas no painel local." }
+                    });
+                    return;
+                }
+                Action cbOpen = OnOpenTelaoRequested;
+                if (cbOpen != null)
+                {
+                    try { cbOpen(); } catch { }
+                }
+                SendJson(stream, 200, new Dictionary<string, object> {
+                    { "ok", true },
+                    { "launched", true },
+                    { "telaoScreenNumber", TelaoScreenNumber }
+                });
+                return;
+            }
+
+            if (pathName == "/api/screens")
+            {
+                if (!isLocalHost)
+                {
+                    SendJson(stream, 403, new Dictionary<string, object> {
+                        { "ok", false }, { "error", "Acesso permitido apenas no painel local." }
+                    });
+                    return;
+                }
+                if (req.Method == "POST")
+                {
+                    try
+                    {
+                        JavaScriptSerializer js = CreateSerializer();
+                        string rawJson = req.BodyBytes != null && req.BodyBytes.Length > 0 ? Encoding.UTF8.GetString(req.BodyBytes) : "{}";
+                        Dictionary<string, object> body = js.Deserialize<Dictionary<string, object>>(rawJson) ?? new Dictionary<string, object>();
+                        int sn = 0;
+                        if (body.ContainsKey("telaoScreenNumber"))
+                            sn = Convert.ToInt32(body["telaoScreenNumber"]);
+                        TelaoScreenNumber = sn;
+                        Action<int> cbScr = OnScreenSettingChanged;
+                        if (cbScr != null)
+                        {
+                            try { cbScr(TelaoScreenNumber); } catch { }
+                        }
+                    }
+                    catch
+                    {
+                        SendJson(stream, 400, new Dictionary<string, object> {
+                            { "ok", false }, { "error", "Parâmetro de tela inválido." }
+                        });
+                        return;
+                    }
+                }
+                Screen[] ordered = DesktopWindowManager.GetOrderedScreens();
+                List<Dictionary<string, object>> scrList = new List<Dictionary<string, object>>();
+                for (int si = 0; si < ordered.Length; si++)
+                {
+                    Screen sc = ordered[si];
+                    scrList.Add(new Dictionary<string, object> {
+                        { "number", si + 1 },
+                        { "deviceName", sc.DeviceName },
+                        { "primary", sc.Primary },
+                        { "width", sc.Bounds.Width },
+                        { "height", sc.Bounds.Height },
+                        { "x", sc.Bounds.X },
+                        { "y", sc.Bounds.Y }
+                    });
+                }
+                SendJson(stream, 200, new Dictionary<string, object> {
+                    { "ok", true },
+                    { "telaoScreenNumber", TelaoScreenNumber },
+                    { "screens", scrList.ToArray() }
+                });
                 return;
             }
 
@@ -6555,6 +6668,218 @@ namespace ProjecaoICMDesktop
         private static int capCompat(this QrSpec spec) { return spec.Cap; }
     }
 
+    public static class DesktopWindowManager
+    {
+        private const int GWL_STYLE = -16;
+        private const int WS_CAPTION = 0x00C00000;
+        private const int WS_THICKFRAME = 0x00040000;
+        private const int WS_MINIMIZEBOX = 0x00020000;
+        private const int WS_MAXIMIZEBOX = 0x00010000;
+        private const uint SWP_NOZORDER = 0x0004;
+        private const uint SWP_NOACTIVATE = 0x0010;
+        private const uint SWP_FRAMECHANGED = 0x0020;
+        private const uint SWP_SHOWWINDOW = 0x0040;
+        private const int SW_RESTORE = 9;
+        private const uint WM_CLOSE = 0x0010;
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct RECT
+        {
+            public int Left;
+            public int Top;
+            public int Right;
+            public int Bottom;
+        }
+
+        private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        private static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        private static extern bool IsWindowVisible(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool IsWindow(IntPtr hWnd);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
+
+        [DllImport("user32.dll")]
+        private static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+
+        [DllImport("user32.dll")]
+        private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+        [DllImport("user32.dll")]
+        private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+
+        [DllImport("user32.dll")]
+        private static extern int GetWindowLong(IntPtr hWnd, int nIndex);
+
+        [DllImport("user32.dll")]
+        private static extern int SetWindowLong(IntPtr hWnd, int nIndex, int dwNewLong);
+
+        [DllImport("user32.dll")]
+        private static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+        public static string GetWebProfileDir()
+        {
+            return Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "ProjecaoICM",
+                "WebProfile");
+        }
+
+        private static int ParseDisplayNumber(string deviceName)
+        {
+            if (string.IsNullOrEmpty(deviceName)) return 999;
+            Match m = Regex.Match(deviceName, @"(\d+)$");
+            int val;
+            if (m.Success && int.TryParse(m.Groups[1].Value, out val)) return val;
+            return 999;
+        }
+
+        public static Screen[] GetOrderedScreens()
+        {
+            try
+            {
+                Screen[] raw = Screen.AllScreens ?? new Screen[0];
+                Array.Sort(raw, delegate(Screen a, Screen b) {
+                    int na = ParseDisplayNumber(a.DeviceName);
+                    int nb = ParseDisplayNumber(b.DeviceName);
+                    if (na != nb) return na.CompareTo(nb);
+                    return string.Compare(a.DeviceName ?? "", b.DeviceName ?? "", StringComparison.OrdinalIgnoreCase);
+                });
+                return raw;
+            }
+            catch
+            {
+                return new Screen[0];
+            }
+        }
+
+        public static List<IntPtr> FindWindowsByTitleContains(params string[] patterns)
+        {
+            List<IntPtr> found = new List<IntPtr>();
+            if (patterns == null || patterns.Length == 0) return found;
+            try
+            {
+                EnumWindows(delegate(IntPtr hWnd, IntPtr lParam) {
+                    if (!IsWindowVisible(hWnd)) return true;
+                    StringBuilder sb = new StringBuilder(256);
+                    int len = GetWindowText(hWnd, sb, sb.Capacity);
+                    if (len <= 0) return true;
+                    string title = sb.ToString();
+                    for (int i = 0; i < patterns.Length; i++)
+                    {
+                        if (!string.IsNullOrEmpty(patterns[i]) &&
+                            title.IndexOf(patterns[i], StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            found.Add(hWnd);
+                            break;
+                        }
+                    }
+                    return true;
+                }, IntPtr.Zero);
+            }
+            catch { }
+            return found;
+        }
+
+        public static IntPtr FindPainelWindow()
+        {
+            List<IntPtr> list = FindWindowsByTitleContains("Painel - Projeção ICM");
+            return list.Count > 0 ? list[0] : IntPtr.Zero;
+        }
+
+        public static IntPtr FindTelaoWindow()
+        {
+            List<IntPtr> list = FindWindowsByTitleContains("View - Projection HTML5", "Telão - Projeção ICM");
+            return list.Count > 0 ? list[0] : IntPtr.Zero;
+        }
+
+        public static void FocusWindow(IntPtr hWnd)
+        {
+            if (hWnd == IntPtr.Zero || !IsWindow(hWnd)) return;
+            try
+            {
+                ShowWindow(hWnd, SW_RESTORE);
+                SetForegroundWindow(hWnd);
+            }
+            catch { }
+        }
+
+        public static bool IsWindowCoveringBounds(IntPtr hWnd, Rectangle bounds)
+        {
+            if (hWnd == IntPtr.Zero || !IsWindow(hWnd)) return false;
+            RECT r;
+            if (!GetWindowRect(hWnd, out r)) return false;
+            int w = r.Right - r.Left;
+            int h = r.Bottom - r.Top;
+            return Math.Abs(r.Left - bounds.Left) <= 8 &&
+                   Math.Abs(r.Top - bounds.Top) <= 8 &&
+                   Math.Abs(w - bounds.Width) <= 16 &&
+                   Math.Abs(h - bounds.Height) <= 16;
+        }
+
+        public static bool MoveTelaoToScreenAndFullscreen(IntPtr hWnd, Screen targetScreen)
+        {
+            if (hWnd == IntPtr.Zero || !IsWindow(hWnd) || targetScreen == null) return false;
+            Rectangle b = targetScreen.Bounds;
+            if (IsWindowCoveringBounds(hWnd, b)) return false;
+
+            try
+            {
+                ShowWindow(hWnd, SW_RESTORE);
+                int style = GetWindowLong(hWnd, GWL_STYLE);
+                int borderless = style & ~(WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX);
+                if (borderless != style)
+                {
+                    SetWindowLong(hWnd, GWL_STYLE, borderless);
+                }
+                SetWindowPos(
+                    hWnd,
+                    IntPtr.Zero,
+                    b.X,
+                    b.Y,
+                    b.Width,
+                    b.Height,
+                    SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        public static void CloseAllAppWebViews()
+        {
+            try
+            {
+                List<IntPtr> windows = FindWindowsByTitleContains(
+                    "Painel - Projeção ICM",
+                    "View - Projection HTML5",
+                    "Telão - Projeção ICM",
+                    "OBS Lower Thirds");
+                for (int i = 0; i < windows.Count; i++)
+                {
+                    try { PostMessage(windows[i], WM_CLOSE, IntPtr.Zero, IntPtr.Zero); } catch { }
+                }
+                if (windows.Count > 0)
+                {
+                    Thread.Sleep(250);
+                }
+            }
+            catch { }
+        }
+    }
+
     public class MainForm : Form
     {
         private readonly ProjectionHttpServer _server;
@@ -6573,6 +6898,9 @@ namespace ProjecaoICMDesktop
         private readonly PictureBox _picQr;
         private PictureBox _picLogo;
         private readonly ComboBox _cmbIps;
+        private readonly ComboBox _cmbTelaoScreen;
+        private readonly Button _btnMoveTelaoNow;
+        private readonly Label _lblTelaoScreenStatus;
         private readonly Label _lblUpdateStatus;
         private readonly Button _btnCheckUpdate;
         private readonly Button _btnApplyUpdate;
@@ -6585,8 +6913,16 @@ namespace ProjecaoICMDesktop
         private string _currentWifiUrl;
         private string _lastQrUrl;
         private bool _updatingIps;
+        private bool _updatingScreensCombo;
         private System.Windows.Forms.Timer _trayPromoteTimer;
         private int _trayPromoteAttempts;
+        private System.Windows.Forms.Timer _desktopWatchdogTimer;
+        private IntPtr _painelHwnd = IntPtr.Zero;
+        private bool _painelEverSeen = false;
+        private int _painelMissingTicks = 0;
+        private int _lastKnownScreenCount = -1;
+        private volatile bool _isShuttingDown = false;
+        private EventHandler _displayChangedHandler;
 
         [DllImport("user32.dll", CharSet = CharSet.Auto)]
         private static extern uint RegisterWindowMessage(string lpString);
@@ -6605,7 +6941,7 @@ namespace ProjecaoICMDesktop
             this.MaximizeBox = false;
             this.AutoScaleMode = AutoScaleMode.Dpi;
             this.StartPosition = FormStartPosition.CenterScreen;
-            this.ClientSize = new Size(768, 548);
+            this.ClientSize = new Size(768, 594);
             this.BackColor = Color.FromArgb(14, 24, 48);
             this.ForeColor = Color.White;
             this.Font = new Font("Segoe UI", 9.5f);
@@ -6725,7 +7061,7 @@ namespace ProjecaoICMDesktop
             // Rodapé de ações
             y += 72;
             Button btnTelao = MakeButton("Abrir Telão", 18, y, 114, 36, Color.FromArgb(59, 130, 246));
-            btnTelao.Click += delegate { LaunchBrowser(string.Format("http://localhost:{0}/view.html", _server.Port)); };
+            btnTelao.Click += delegate { OpenOrFocusTelao(); };
 
             Button btnFolder = MakeButton("Pasta Sistema", 140, y, 122, 36, Color.FromArgb(51, 65, 85));
             btnFolder.Click += delegate {
@@ -6736,7 +7072,7 @@ namespace ProjecaoICMDesktop
             btnHideTray.Click += delegate { HideToTray(); };
 
             Button btnClose = MakeButton("Encerrar", 394, y, 118, 36, Color.FromArgb(185, 28, 28));
-            btnClose.Click += delegate { Application.Exit(); };
+            btnClose.Click += delegate { ShutdownEntireSystem(); };
 
             this.Controls.AddRange(new Control[] { btnTelao, btnFolder, btnHideTray, btnClose });
 
@@ -6787,9 +7123,49 @@ namespace ProjecaoICMDesktop
             qrCard.Controls.AddRange(new Control[] { lblQrTitle, qrWrap, _cmbIps, lblQrHint });
             this.Controls.Add(qrCard);
 
+            // Faixa intermediária: Fixação automática do Telão em monitor específico do Windows
+            Panel telaoScreenPanel = new Panel();
+            telaoScreenPanel.Location = new Point(18, 418);
+            telaoScreenPanel.Size = new Size(732, 42);
+            telaoScreenPanel.BackColor = Color.FromArgb(24, 38, 72);
+
+            Label lblTelaoCap = new Label();
+            lblTelaoCap.Text = "Monitor fixo do Telão:";
+            lblTelaoCap.Location = new Point(12, 11);
+            lblTelaoCap.Size = new Size(142, 20);
+            lblTelaoCap.ForeColor = Color.FromArgb(251, 191, 36);
+            lblTelaoCap.Font = new Font("Segoe UI", 8.8f, FontStyle.Bold);
+
+            _cmbTelaoScreen = new ComboBox();
+            _cmbTelaoScreen.Location = new Point(156, 8);
+            _cmbTelaoScreen.Size = new Size(236, 26);
+            _cmbTelaoScreen.DropDownStyle = ComboBoxStyle.DropDownList;
+            _cmbTelaoScreen.BackColor = Color.FromArgb(30, 41, 59);
+            _cmbTelaoScreen.ForeColor = Color.White;
+            _cmbTelaoScreen.FlatStyle = FlatStyle.Flat;
+            _cmbTelaoScreen.SelectedIndexChanged += delegate {
+                if (_updatingScreensCombo) return;
+                int chosen = Math.Max(0, _cmbTelaoScreen.SelectedIndex);
+                _server.TelaoScreenNumber = chosen;
+                ApplyFixedScreenPlacement(true);
+            };
+
+            _btnMoveTelaoNow = MakeButton("Posicionar Agora", 400, 7, 134, 28, Color.FromArgb(37, 99, 235));
+            _btnMoveTelaoNow.Click += delegate { ApplyFixedScreenPlacement(true); };
+
+            _lblTelaoScreenStatus = new Label();
+            _lblTelaoScreenStatus.Location = new Point(542, 11);
+            _lblTelaoScreenStatus.Size = new Size(180, 20);
+            _lblTelaoScreenStatus.ForeColor = Color.FromArgb(148, 163, 184);
+            _lblTelaoScreenStatus.Font = new Font("Segoe UI", 8.2f);
+            _lblTelaoScreenStatus.TextAlign = ContentAlignment.MiddleRight;
+
+            telaoScreenPanel.Controls.AddRange(new Control[] { lblTelaoCap, _cmbTelaoScreen, _btnMoveTelaoNow, _lblTelaoScreenStatus });
+            this.Controls.Add(telaoScreenPanel);
+
             // Painel inferior exclusivo de Atualização Seletiva e Incremental (GitHub ou .db Local)
             Panel updatePanel = new Panel();
-            updatePanel.Location = new Point(18, 422);
+            updatePanel.Location = new Point(18, 468);
             updatePanel.Size = new Size(732, 110);
             updatePanel.BackColor = Color.FromArgb(24, 38, 72);
 
@@ -6830,13 +7206,13 @@ namespace ProjecaoICMDesktop
             _trayIcon.Text = string.Format("Projeção ICM v3.0 (Porta {0})", _server.Port);
 
             ContextMenuStrip menu = new ContextMenuStrip(_components);
-            menu.Items.Add("Abrir Painel de Controle", null, delegate { LaunchBrowser(_txtPanelUrl.Text); });
-            menu.Items.Add("Abrir Telão", null, delegate { LaunchBrowser(string.Format("http://localhost:{0}/view.html", _server.Port)); });
+            menu.Items.Add("Abrir Painel de Controle", null, delegate { LaunchBrowser(string.Format("http://localhost:{0}/index.html?desktop=1", _server.Port), true); });
+            menu.Items.Add("Abrir Telão", null, delegate { OpenOrFocusTelao(); });
             menu.Items.Add("Checar Atualização (GitHub)", null, delegate { RestoreWindow(); RunCheckUpdateAsync(); });
             menu.Items.Add("Mostrar Janela do Servidor", null, delegate { RestoreWindow(); });
             menu.Items.Add("Ocultar na Bandeja", null, delegate { HideToTray(); });
             menu.Items.Add(new ToolStripSeparator());
-            menu.Items.Add("Encerrar Projeção ICM", null, delegate { Application.Exit(); });
+            menu.Items.Add("Encerrar Projeção ICM", null, delegate { ShutdownEntireSystem(); });
             _trayIcon.ContextMenuStrip = menu;
             _trayIcon.DoubleClick += delegate { RestoreWindow(); };
             _trayIcon.MouseClick += delegate(object sender, MouseEventArgs me) {
@@ -6849,6 +7225,31 @@ namespace ProjecaoICMDesktop
                     try { this.BeginInvoke((MethodInvoker)RefreshStatusUi); } catch { }
                 }
             };
+            _server.OnOpenTelaoRequested = delegate {
+                if (!this.IsDisposed && this.IsHandleCreated)
+                {
+                    try { this.BeginInvoke((MethodInvoker)OpenOrFocusTelao); } catch { }
+                }
+            };
+            _server.OnScreenSettingChanged = delegate(int newScreen) {
+                if (!this.IsDisposed && this.IsHandleCreated)
+                {
+                    try { this.BeginInvoke((MethodInvoker)delegate { RefreshScreensCombo(true); ApplyFixedScreenPlacement(true); }); } catch { }
+                }
+            };
+
+            _displayChangedHandler = delegate {
+                if (!this.IsDisposed && this.IsHandleCreated)
+                {
+                    try { this.BeginInvoke((MethodInvoker)delegate { RefreshScreensCombo(false); ApplyFixedScreenPlacement(false); }); } catch { }
+                }
+            };
+            try { SystemEvents.DisplaySettingsChanged += _displayChangedHandler; } catch { }
+
+            _desktopWatchdogTimer = new System.Windows.Forms.Timer(_components);
+            _desktopWatchdogTimer.Interval = 1000;
+            _desktopWatchdogTimer.Tick += delegate { RunDesktopWatchdogTick(); };
+            _desktopWatchdogTimer.Start();
 
             this.Shown += delegate {
                 try
@@ -6863,29 +7264,202 @@ namespace ProjecaoICMDesktop
             };
 
             this.FormClosing += delegate {
-                if (_trayPromoteTimer != null)
-                {
-                    _trayPromoteTimer.Stop();
-                    _trayPromoteTimer.Dispose();
-                    _trayPromoteTimer = null;
-                }
-                _trayIcon.Visible = false;
-                _trayIcon.Dispose();
-                if (_picQr != null && _picQr.Image != null)
-                {
-                    _picQr.Image.Dispose();
-                    _picQr.Image = null;
-                }
-                if (_picLogo != null && _picLogo.Image != null)
-                {
-                    _picLogo.Image.Dispose();
-                    _picLogo.Image = null;
-                }
-                _components.Dispose();
-                _server.Stop();
+                CleanupBeforeExit();
             };
 
+            RefreshScreensCombo(true);
             RefreshStatusUi();
+        }
+
+        private void RefreshScreensCombo(bool forceUpdate)
+        {
+            if (_cmbTelaoScreen == null) return;
+            Screen[] screens = DesktopWindowManager.GetOrderedScreens();
+            int curSaved = _server.TelaoScreenNumber;
+            if (!forceUpdate && _lastKnownScreenCount == screens.Length && _cmbTelaoScreen.Items.Count > 0)
+            {
+                if (_cmbTelaoScreen.SelectedIndex != curSaved && curSaved < _cmbTelaoScreen.Items.Count)
+                {
+                    _updatingScreensCombo = true;
+                    _cmbTelaoScreen.SelectedIndex = curSaved;
+                    _updatingScreensCombo = false;
+                }
+                return;
+            }
+            _lastKnownScreenCount = screens.Length;
+            int maxChoices = Math.Max(Math.Max(4, screens.Length), curSaved);
+
+            _updatingScreensCombo = true;
+            _cmbTelaoScreen.Items.Clear();
+            _cmbTelaoScreen.Items.Add("Automático (Livre)");
+            for (int n = 1; n <= maxChoices; n++)
+            {
+                if (n <= screens.Length)
+                {
+                    Screen sc = screens[n - 1];
+                    string pri = sc.Primary ? " Principal" : "";
+                    _cmbTelaoScreen.Items.Add(string.Format("Tela {0}{1} ({2}x{3})", n, pri, sc.Bounds.Width, sc.Bounds.Height));
+                }
+                else
+                {
+                    _cmbTelaoScreen.Items.Add(string.Format("Tela {0} (Desconectada)", n));
+                }
+            }
+            _cmbTelaoScreen.SelectedIndex = (curSaved >= 0 && curSaved < _cmbTelaoScreen.Items.Count) ? curSaved : 0;
+            _updatingScreensCombo = false;
+        }
+
+        private void UpdateScreenStatusLabel(Screen[] screens, int fixedNum)
+        {
+            if (_lblTelaoScreenStatus == null) return;
+            if (fixedNum <= 0)
+            {
+                _lblTelaoScreenStatus.ForeColor = Color.FromArgb(148, 163, 184);
+                _lblTelaoScreenStatus.Text = string.Format("{0} monitor(es) detectado(s)", screens.Length);
+                return;
+            }
+            if (screens.Length >= fixedNum)
+            {
+                Screen tgt = screens[fixedNum - 1];
+                _lblTelaoScreenStatus.ForeColor = Color.FromArgb(52, 211, 153);
+                _lblTelaoScreenStatus.Text = string.Format("Fixo: Tela {0} ({1}x{2})", fixedNum, tgt.Bounds.Width, tgt.Bounds.Height);
+            }
+            else
+            {
+                _lblTelaoScreenStatus.ForeColor = Color.FromArgb(251, 191, 36);
+                _lblTelaoScreenStatus.Text = string.Format("Aguardando Tela {0} surgir...", fixedNum);
+            }
+        }
+
+        public void OpenOrFocusTelao()
+        {
+            IntPtr existing = DesktopWindowManager.FindTelaoWindow();
+            int fixedNum = _server.TelaoScreenNumber;
+            Screen[] screens = DesktopWindowManager.GetOrderedScreens();
+            Screen target = (fixedNum > 0 && screens.Length >= fixedNum) ? screens[fixedNum - 1] : null;
+
+            if (existing != IntPtr.Zero && DesktopWindowManager.IsWindow(existing))
+            {
+                if (target != null)
+                {
+                    DesktopWindowManager.MoveTelaoToScreenAndFullscreen(existing, target);
+                }
+                else
+                {
+                    DesktopWindowManager.FocusWindow(existing);
+                }
+                UpdateScreenStatusLabel(screens, fixedNum);
+                return;
+            }
+
+            string telaoUrl = string.Format("http://localhost:{0}/view.html", _server.Port);
+            LaunchBrowser(telaoUrl, true, target, target != null);
+            UpdateScreenStatusLabel(screens, fixedNum);
+        }
+
+        private void ApplyFixedScreenPlacement(bool forceFocusIfFound)
+        {
+            int fixedNum = _server.TelaoScreenNumber;
+            Screen[] screens = DesktopWindowManager.GetOrderedScreens();
+            UpdateScreenStatusLabel(screens, fixedNum);
+            if (fixedNum <= 0 || screens.Length < fixedNum) return;
+
+            Screen target = screens[fixedNum - 1];
+            IntPtr telaoHwnd = DesktopWindowManager.FindTelaoWindow();
+            if (telaoHwnd != IntPtr.Zero)
+            {
+                bool moved = DesktopWindowManager.MoveTelaoToScreenAndFullscreen(telaoHwnd, target);
+                if (moved || forceFocusIfFound)
+                {
+                    _lblTelaoScreenStatus.ForeColor = Color.FromArgb(52, 211, 153);
+                    _lblTelaoScreenStatus.Text = string.Format("Tela {0} em tela cheia", fixedNum);
+                }
+            }
+        }
+
+        private void RunDesktopWatchdogTick()
+        {
+            if (_isShuttingDown) return;
+
+            // 1. Verifica surgimento/alteração de monitores do Windows e encaixa o Telão na tela fixa
+            RefreshScreensCombo(false);
+            ApplyFixedScreenPlacement(false);
+
+            // 2. Se o WebView do Painel já abriu e depois foi fechado pelo usuário, encerra todo o sistema
+            IntPtr currentPainel = DesktopWindowManager.FindPainelWindow();
+            if (currentPainel != IntPtr.Zero && DesktopWindowManager.IsWindow(currentPainel))
+            {
+                _painelHwnd = currentPainel;
+                _painelEverSeen = true;
+                _painelMissingTicks = 0;
+            }
+            else if (_painelEverSeen)
+            {
+                if (_painelHwnd == IntPtr.Zero || !DesktopWindowManager.IsWindow(_painelHwnd))
+                {
+                    _painelMissingTicks++;
+                    if (_painelMissingTicks >= 2)
+                    {
+                        if (_server != null && _server.Logger != null)
+                        {
+                            _server.Logger.Info("LIFECYCLE", "Painel WebView fechado pelo usuário — encerrando todo o sistema.", "");
+                        }
+                        ShutdownEntireSystem();
+                    }
+                }
+            }
+        }
+
+        private void CleanupBeforeExit()
+        {
+            if (_isShuttingDown) return;
+            _isShuttingDown = true;
+
+            if (_displayChangedHandler != null)
+            {
+                try { SystemEvents.DisplaySettingsChanged -= _displayChangedHandler; } catch { }
+                _displayChangedHandler = null;
+            }
+            if (_desktopWatchdogTimer != null)
+            {
+                try { _desktopWatchdogTimer.Stop(); _desktopWatchdogTimer.Dispose(); } catch { }
+                _desktopWatchdogTimer = null;
+            }
+            if (_trayPromoteTimer != null)
+            {
+                try { _trayPromoteTimer.Stop(); _trayPromoteTimer.Dispose(); } catch { }
+                _trayPromoteTimer = null;
+            }
+
+            DesktopWindowManager.CloseAllAppWebViews();
+
+            try
+            {
+                if (_trayIcon != null)
+                {
+                    _trayIcon.Visible = false;
+                    _trayIcon.Dispose();
+                }
+            }
+            catch { }
+            if (_picQr != null && _picQr.Image != null)
+            {
+                _picQr.Image.Dispose();
+                _picQr.Image = null;
+            }
+            if (_picLogo != null && _picLogo.Image != null)
+            {
+                _picLogo.Image.Dispose();
+                _picLogo.Image = null;
+            }
+            try { _components.Dispose(); } catch { }
+            try { _server.Stop(); } catch { }
+        }
+
+        public void ShutdownEntireSystem()
+        {
+            CleanupBeforeExit();
+            try { Application.Exit(); } catch { }
         }
 
         private void StartTrayPromotionCheck()
@@ -7386,10 +7960,15 @@ namespace ProjecaoICMDesktop
 
         public static void LaunchBrowser(string url)
         {
-            LaunchBrowser(url, true);
+            LaunchBrowser(url, true, null, false);
         }
 
         public static void LaunchBrowser(string url, bool asAppWindow)
+        {
+            LaunchBrowser(url, asAppWindow, null, false);
+        }
+
+        public static void LaunchBrowser(string url, bool asAppWindow, Screen targetScreen, bool startFullscreen)
         {
             if (asAppWindow)
             {
@@ -7398,7 +7977,24 @@ namespace ProjecaoICMDesktop
                     string browserExe = FindAppBrowserExecutable();
                     if (!string.IsNullOrEmpty(browserExe))
                     {
-                        Process.Start(new ProcessStartInfo(browserExe, "--app=\"" + url + "\" --new-window")
+                        string webProfile = DesktopWindowManager.GetWebProfileDir();
+                        try { Directory.CreateDirectory(webProfile); } catch { }
+                        StringBuilder sbArgs = new StringBuilder();
+                        sbArgs.Append("--user-data-dir=\"").Append(webProfile).Append("\" ");
+                        sbArgs.Append("--no-first-run --no-default-browser-check --autoplay-policy=no-user-gesture-required ");
+                        if (targetScreen != null)
+                        {
+                            sbArgs.AppendFormat("--window-position={0},{1} --window-size={2},{3} ",
+                                targetScreen.Bounds.X, targetScreen.Bounds.Y,
+                                targetScreen.Bounds.Width, targetScreen.Bounds.Height);
+                        }
+                        if (startFullscreen)
+                        {
+                            sbArgs.Append("--start-fullscreen ");
+                        }
+                        sbArgs.Append("--app=\"").Append(url).Append("\" --new-window");
+
+                        Process.Start(new ProcessStartInfo(browserExe, sbArgs.ToString())
                         {
                             UseShellExecute = false
                         });
@@ -7466,7 +8062,7 @@ namespace ProjecaoICMDesktop
                     }
                     catch { }
                     if (activePort <= 0) activePort = 3000;
-                    MainForm.LaunchBrowser(string.Format("http://localhost:{0}/index.html", activePort));
+                    MainForm.LaunchBrowser(string.Format("http://localhost:{0}/index.html?desktop=1", activePort));
                     return 0;
                 }
 
@@ -7513,9 +8109,20 @@ namespace ProjecaoICMDesktop
                 Icon trayIconImg = LoadEmbeddedAppIcon(traySize);
 
                 MainForm form = new MainForm(server, webRoot, appIcon, trayIconImg);
-                // Abre automaticamente o painel no navegador padrão (o qual abrirá o Telão automaticamente)
+                // Abre automaticamente o painel WebView (--app) e logo em seguida o Telão sem bloqueio de pop-ups
+                bool startupLaunched = false;
                 form.Shown += delegate {
-                    MainForm.LaunchBrowser(string.Format("http://localhost:{0}/index.html", server.Port));
+                    if (startupLaunched) return;
+                    startupLaunched = true;
+                    MainForm.LaunchBrowser(string.Format("http://localhost:{0}/index.html?desktop=1", server.Port), true);
+                    System.Windows.Forms.Timer tLaunchTelao = new System.Windows.Forms.Timer();
+                    tLaunchTelao.Interval = 450;
+                    tLaunchTelao.Tick += delegate {
+                        tLaunchTelao.Stop();
+                        tLaunchTelao.Dispose();
+                        if (!form.IsDisposed) form.OpenOrFocusTelao();
+                    };
+                    tLaunchTelao.Start();
                 };
 
                 using (EventWaitHandle restoreEv = new EventWaitHandle(false, EventResetMode.AutoReset, restoreEventName))
@@ -7753,6 +8360,19 @@ namespace ProjecaoICMDesktop
 
                         string r2 = DispatchMockHttp(srv, "GET", "/api/info", "127.0.0.1", null, null, false);
                         AssertTrue(r2.StartsWith("HTTP/1.1 200") && r2.Contains("\"pin\":\"4242\"") && r2.Contains("\"commit\":"), "/api/info local invalido");
+
+                        string rScrGet = DispatchMockHttp(srv, "GET", "/api/screens", "127.0.0.1", null, null, false);
+                        AssertTrue(rScrGet.StartsWith("HTTP/1.1 200") && rScrGet.Contains("\"telaoScreenNumber\":"), "/api/screens GET falhou");
+
+                        srv.PersistAppDataSettings = false;
+                        string rScrPost = DispatchMockHttp(srv, "POST", "/api/screens", "127.0.0.1", null, "{\"telaoScreenNumber\":3}", false);
+                        AssertTrue(rScrPost.StartsWith("HTTP/1.1 200") && rScrPost.Contains("\"telaoScreenNumber\":3"), "/api/screens POST falhou");
+                        ServerSettings reloadedScr = ServerSettingsManager.LoadSettings(tempRoot, false);
+                        AssertTrue(reloadedScr.TelaoScreenNumber == 3, "telaoScreenNumber deveria persistir em server_settings.json");
+                        DispatchMockHttp(srv, "POST", "/api/screens", "127.0.0.1", null, "{\"telaoScreenNumber\":0}", false);
+
+                        string rOpenTelao = DispatchMockHttp(srv, "POST", "/api/open-telao", "127.0.0.1", null, "{}", false);
+                        AssertTrue(rOpenTelao.StartsWith("HTTP/1.1 200") && rOpenTelao.Contains("\"launched\":true"), "/api/open-telao falhou");
 
                         string r3 = DispatchMockHttp(srv, "GET", "/api/remote-check?pin=0000", "192.168.1.50", null, null, false);
                         AssertTrue(r3.StartsWith("HTTP/1.1 401"), "PIN errado deveria retornar 401");

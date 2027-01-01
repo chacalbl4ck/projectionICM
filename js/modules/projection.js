@@ -891,7 +891,16 @@ window.pararCountdown = pararCountdown;
 window.obterEstadoCountdown = obterEstadoCountdown;
 window.sincronizarCountdownTelao = sincronizarCountdownTelao;
 
+function isDesktopWebViewMode() {
+    try {
+        if (window.location && window.location.search && window.location.search.indexOf('desktop=1') !== -1) return true;
+        if (window.APP_SYSTEM_INFO && window.APP_SYSTEM_INFO.runtime === 'desktop-csharp') return true;
+    } catch(e) {}
+    return false;
+}
+
 function mostrarAvisoPopUpTelao() {
+    if (isDesktopWebViewMode()) return;
     var banner = $('#bannerTelaoAuto');
     if (banner.length) {
         banner.addClass('d-flex').css('display', 'flex');
@@ -905,10 +914,42 @@ function ocultarAvisoPopUpTelao() {
     }
 }
 
+function solicitarTelaoViaHostDesktop() {
+    ocultarAvisoPopUpTelao();
+    if (window.location && window.location.protocol && window.location.protocol.indexOf('http') === 0) {
+        return fetch('/api/open-telao', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: '{}'
+        })
+        .then(function(r) { return r.json(); })
+        .then(function(d) {
+            if (d && d.ok) {
+                popupBloqueado = false;
+                setTimeout(function() { updateViewSlides(projecaoAtiva); }, 450);
+                setTimeout(function() { updateViewSlides(projecaoAtiva); }, 1100);
+                return true;
+            }
+            return false;
+        })
+        .catch(function() { return false; });
+    }
+    return Promise.resolve(false);
+}
+
 // Inicializa a janela do telão
 function startProjection(options) {
     var opts = options || {};
     var silentOnBlock = !!opts.silentOnBlock;
+
+    // No executável Windows / WebView, o host C# abre e fixa o Telão nativamente sem bloqueio de pop-up
+    if (!opts.forceWindowOpen && isDesktopWebViewMode()) {
+        if (!telaoConnected || !opts.silentOnBlock) {
+            solicitarTelaoViaHostDesktop();
+        }
+        return true;
+    }
+
     if (typeof(windowView) == 'undefined' || windowView == null || windowView.closed) {
         try {
             windowView = window.open(
@@ -954,6 +995,13 @@ function iniciarTelaoAutomatico() {
     if (telaoConnected || (windowView && !windowView.closed)) {
         ocultarAvisoPopUpTelao();
         updateViewSlides(projecaoAtiva);
+        return true;
+    }
+    if (isDesktopWebViewMode()) {
+        ocultarAvisoPopUpTelao();
+        setTimeout(function() {
+            if (!telaoConnected) solicitarTelaoViaHostDesktop();
+        }, 1600);
         return true;
     }
     return startProjection({ silentOnBlock: true });

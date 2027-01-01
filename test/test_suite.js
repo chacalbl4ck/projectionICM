@@ -1348,7 +1348,7 @@ runTest('Updater incremental seletivo por banco, merge local e janela --app no C
   const csCode = fs.readFileSync(path.join(root, 'desktop', 'ProjecaoICM.cs'), 'utf8');
   assert(csCode.includes('MergeIncomingDatabaseIncremental') && csCode.includes('UpdateSelectionOptions'), 'ProjecaoICM.cs deve suportar update seletivo e incremental');
   assert(csCode.includes('/api/db/merge-local') && csCode.includes('/api/db/files'), 'ProjecaoICM.cs deve expor /api/db/merge-local e /api/db/files');
-  assert(csCode.includes('--app=\\"" + url') || csCode.includes('"--app="'), 'ProjecaoICM.cs deve abrir painel em janela dedicada --app');
+  assert(csCode.includes('--app=') && csCode.includes('--new-window'), 'ProjecaoICM.cs deve abrir painel em janela dedicada --app');
 
   const srvCode = fs.readFileSync(path.join(root, 'server.js'), 'utf8');
   assert(srvCode.includes('/api/db/merge-local') && srvCode.includes('shouldProcessUpdateEntryNode'), 'server.js deve suportar update seletivo e merge local');
@@ -1454,6 +1454,20 @@ runTest('Workflow GitHub: limpeza de releases antigos e atualização incrementa
   assert(body2.includes('Novas alterações (1111111 → 2222222'), 'Bloco incremental deve exibir intervalo de commits');
   assert(body2.includes('BBB  ProjecaoICM-Windows.zip') && !body2.includes('AAA  ProjecaoICM-Windows.zip'), 'Checksums devem refletir apenas o novo build');
   assert.strictEqual(mr.extractRecordedCommit(body2), '2222222abcdef', 'Marcador de commit deve avançar para o novo commit');
+});
+
+runTest('Desktop WebView: abertura direta do Telão sem pop-up, tela fixa e encerramento conjunto', () => {
+  const csCode = fs.readFileSync(path.join(root, 'desktop', 'ProjecaoICM.cs'), 'utf8');
+  assert(csCode.includes('DesktopWindowManager') && csCode.includes('MoveTelaoToScreenAndFullscreen'), 'ProjecaoICM.cs deve gerenciar posicionamento e fullscreen em tela fixa');
+  assert(csCode.includes('/api/open-telao') && csCode.includes('/api/screens'), 'ProjecaoICM.cs deve expor rotas /api/open-telao e /api/screens');
+  assert(csCode.includes('DisplaySettingsChanged') && csCode.includes('ShutdownEntireSystem'), 'ProjecaoICM.cs deve reagir a novos monitores e encerrar todo o sistema em conjunto');
+  assert(csCode.includes('index.html?desktop=1') && csCode.includes('OpenOrFocusTelao'), 'ProjecaoICM.cs deve iniciar Painel ?desktop=1 e Telão diretamente');
+
+  const projJs = fs.readFileSync(path.join(root, 'js', 'modules', 'projection.js'), 'utf8');
+  assert(projJs.includes('isDesktopWebViewMode') && projJs.includes('/api/open-telao'), 'projection.js não deve cair no alerta de pop-up em modo desktop WebView');
+
+  const indexHtml = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+  assert(indexHtml.includes('id="selectFixedTelaoScreen"') && indexHtml.includes('id="desktopScreenPinCard"'), 'index.html deve oferecer seleção de monitor fixo nas configurações');
 });
 
 console.log('\n==================================================');
