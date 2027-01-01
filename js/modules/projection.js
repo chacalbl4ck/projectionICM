@@ -1010,18 +1010,6 @@ function iniciarTelaoAutomatico() {
 }
 window.iniciarTelaoAutomatico = iniciarTelaoAutomatico;
 
-function toggleFullScreen() {
-    if (!document.fullscreenElement) {
-        document.documentElement.requestFullscreen().catch(err => {
-            console.log(`Erro ao ativar tela cheia: ${err.message}`);
-        });
-    } else {
-        if (document.exitFullscreen) {
-            document.exitFullscreen();
-        }
-    }
-}
-
 function findBackgroundEntry(id) {
     if (typeof configuracoes !== 'undefined' && configuracoes && Array.isArray(configuracoes.backgrounds)) {
         for (var i = 0; i < configuracoes.backgrounds.length; i++) {

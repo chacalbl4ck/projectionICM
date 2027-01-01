@@ -344,15 +344,6 @@ kbd {
     height: auto;
 }
 
-.btn-mini{
-    width: 35px;
-}
-
-.btn-x{
-    line-height: 10px;
-    padding: .375rem 7px;
-}
-
 #livesongs{
     margin-bottom: 0;
     border: none;

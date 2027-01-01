@@ -747,6 +747,16 @@
                 }
                 break;
 
+            case 'CLEAR_QUEUE':
+                if (Array.isArray(projecao) && projecao.length > 0) {
+                    projecao = [];
+                    projecaoAtiva = 0;
+                    if (typeof reloadProjectionList === 'function') reloadProjectionList();
+                    if (typeof window.limparCacheMidiasInativas === 'function') window.limparCacheMidiasInativas();
+                    if (window.AppLogger) window.AppLogger.info('REMOTE', 'Fila de projeção limpa pelo controle remoto');
+                }
+                break;
+
             case 'ADD_LIBRARY_ITEM':
                 adicionarItemRemotoAFila(cmd);
                 break;

@@ -93,10 +93,6 @@ var dirHandleSoftware = null; // Pasta geral ou raiz
 var dirHandleVideos = null;   // Pasta dedicada de vídeos
 var dirHandleImagens = null;  // Pasta dedicada de imagens
 
-// Controle de corte e proporção 16:9
-var currentCropImage = null;
-var currentCropFileName = "";
-
 // Formata caminho relativo para mídias internas do sistema
 function formatMediaUrl(file) {
     if (!file) return "";
@@ -1266,53 +1262,6 @@ async function exibirVisualizadorMidia(mediaItem, tipo, itemId, folderId) {
     $('#mediaViewerModal').modal('show');
 }
 
-// Modal de recorte e enquadramento 16:9
-function abrirModalCrop16x9(imageSrc, fileName, onConfirmCallback) {
-    currentCropImage = imageSrc;
-    currentCropFileName = fileName || "imagem";
-
-    $('#cropSourceImg').attr('src', imageSrc);
-    $('#cropModal16x9').modal('show');
-
-    $('#btnConfirmCropMedia').off('click').on('click', function() {
-        var canvas = document.createElement('canvas');
-        canvas.width = 1920;
-        canvas.height = 1080;
-        var ctx = canvas.getContext('2d');
-        var img = new Image();
-        img.onload = function() {
-            var srcW = img.naturalWidth || img.width;
-            var srcH = img.naturalHeight || img.height;
-            var targetAspect = 16 / 9;
-            var srcAspect = srcW / srcH;
-
-            var drawW, drawH, drawX, drawY;
-            if (srcAspect > targetAspect) {
-                drawH = srcH;
-                drawW = srcH * targetAspect;
-                drawX = (srcW - drawW) / 2;
-                drawY = 0;
-            } else {
-                drawW = srcW;
-                drawH = srcW / targetAspect;
-                drawX = 0;
-                drawY = (srcH - drawH) / 2;
-            }
-
-            ctx.drawImage(img, drawX, drawY, drawW, drawH, 0, 0, 1920, 1080);
-            var croppedDataUrl = canvas.toDataURL('image/jpeg', 0.92);
-            $('#cropModal16x9').modal('hide');
-            if (onConfirmCallback) onConfirmCallback(croppedDataUrl);
-        };
-        img.src = imageSrc;
-    });
-
-    $('#btnCancelCropMedia').off('click').on('click', function() {
-        $('#cropModal16x9').modal('hide');
-        if (onConfirmCallback) onConfirmCallback(imageSrc);
-    });
-}
-
 // ==========================================
 // EVENTOS DE MÍDIA (Janela de Adição & Visualizador)
 // ==========================================
@@ -1335,15 +1284,6 @@ $(document).ready(function() {
     $('#newImageModal').on('hidden.bs.modal', function() {
         $('#imageName').val('');
         $('#fileimage').val('');
-    });
-
-    $('#btnResetCrop').on('click', function() {
-        $('#cropZoom').val(100);
-        $('#cropZoomVal').text('100');
-        $('#cropPanX').val(0);
-        $('#cropPanXVal').text('0');
-        $('#cropPanY').val(0);
-        $('#cropPanYVal').text('0');
     });
 
     // Confirmação de inclusão de mídia pela janela simples

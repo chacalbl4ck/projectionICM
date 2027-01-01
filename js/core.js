@@ -614,14 +614,6 @@ function hideLoading() {
     }
 }
 
-function showLoading() {
-    var loadingEl = document.getElementById("loading");
-    if (loadingEl) {
-        loadingEl.classList.remove("d-none");
-        loadingEl.style.setProperty("display", "flex", "important");
-    }
-}
-
 function atualizaListasFromJSON(dadosLouvores) {
     if (!Array.isArray(dadosLouvores)) dadosLouvores = [];
 

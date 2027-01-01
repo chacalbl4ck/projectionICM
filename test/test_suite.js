@@ -1472,6 +1472,13 @@ runTest('Desktop WebView: abertura direta do Telão sem pop-up, tela fixa e ence
 
   const indexHtml = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
   assert(indexHtml.includes('id="selectFixedTelaoScreen"') && indexHtml.includes('id="desktopScreenPinCard"'), 'index.html deve oferecer seleção de monitor fixo nas configurações');
+
+  const controleHtml = fs.readFileSync(path.join(root, 'controle.html'), 'utf8');
+  assert(controleHtml.includes('css/fa-svg-with-js.css') && controleHtml.includes('normalizeSearchText') && controleHtml.includes('syncLocalCountdownTicker') && controleHtml.includes('CLEAR_QUEUE'), 'controle.html deve incluir FA SVG CSS, ticker local, busca com debounce e limpeza de fila');
+  assert(!fs.existsSync(path.join(root, 'fontes', 'TrajanPro-Regular.ttf')), 'Fonte não utilizada TrajanPro-Regular.ttf deve ter sido removida');
+  assert(!fs.readFileSync(path.join(root, 'js', 'modules', 'projection.js'), 'utf8').includes('function toggleFullScreen'), 'Código morto toggleFullScreen deve ter sido removido');
+  assert(!fs.readFileSync(path.join(root, 'js', 'modules', 'media.js'), 'utf8').includes('function abrirModalCrop16x9'), 'Código morto abrirModalCrop16x9 deve ter sido removido');
+  assert(!fs.readFileSync(path.join(root, 'js', 'core.js'), 'utf8').includes('function showLoading'), 'Código morto showLoading deve ter sido removido');
 });
 
 console.log('\n==================================================');

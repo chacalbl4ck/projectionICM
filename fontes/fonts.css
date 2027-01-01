@@ -5,13 +5,6 @@
     font-style: normal;
 }
 
-/* @font-face {
-    font-family: 'TrajanPro';    
-    src: url('TrajanPro-Regular.ttf') format('truetype');
-    font-weight: normal;
-    font-style: normal;
-} */
-
 @font-face {
     font-family: 'ScriptMT';    
     src: url('scriptmt.ttf') format('truetype');

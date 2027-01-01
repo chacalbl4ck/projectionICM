@@ -2,10 +2,11 @@
 <html lang="pt-BR">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <title>Controle Wi-Fi - Projeção ICM</title>
   <link rel="icon" type="image/x-icon" href="imagens/ProjecaoICM.ico">
   <link rel="stylesheet" href="css/bootstrap.min.css">
+  <link rel="stylesheet" href="css/fa-svg-with-js.css">
   <script src="js/modules/logger.js"></script>
   <script src="js/fontawesome-all.min.js"></script>
   <style>
@@ -14,15 +15,22 @@
       --bg-card: #1d222d;
       --bg-card-alt: #262c3a;
       --accent-gold: #dfbd68;
-      --border-soft: #313849;
+      --border-soft: #364054;
+      --text-primary: #f1f5f9;
+      --text-muted-aa: #a3b1c6;
     }
     * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
     body {
       background-color: var(--bg-app);
-      color: #f1f3f5;
+      color: var(--text-primary);
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
       margin: 0;
-      padding-bottom: 84px;
+      padding-bottom: calc(84px + env(safe-area-inset-bottom, 0px));
+    }
+    .text-muted { color: var(--text-muted-aa) !important; }
+    :focus-visible {
+      outline: 2px solid var(--accent-gold);
+      outline-offset: 2px;
     }
     .remote-topbar {
       position: sticky;
@@ -39,9 +47,31 @@
       padding: 12px;
       margin-bottom: 12px;
     }
+    .quick-actions-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 6px;
+      margin-bottom: 10px;
+    }
+    @media (max-width: 390px) {
+      .quick-actions-grid {
+        grid-template-columns: repeat(2, 1fr);
+      }
+    }
+    .btn-live-action {
+      min-height: 44px;
+      font-weight: 600;
+      font-size: 0.86rem;
+      border-radius: 8px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      white-space: nowrap;
+    }
     .slide-live-text {
-      font-size: 1.15rem;
-      line-height: 1.45;
+      font-size: 1.12rem;
+      line-height: 1.48;
       white-space: pre-line;
       color: #ffffff;
       max-height: 220px;
@@ -52,17 +82,12 @@
       padding-top: 8px;
       border-top: 1px dashed var(--border-soft);
       font-size: 0.85rem;
-      color: #9aa5b5;
+      color: var(--text-muted-aa);
       white-space: normal;
       word-wrap: break-word;
       overflow-wrap: break-word;
-      max-height: 44px;
+      max-height: 48px;
       overflow-y: auto;
-    }
-    .btn-live-action {
-      min-height: 44px;
-      font-weight: 600;
-      border-radius: 8px;
     }
     .slide-list-item {
       background: var(--bg-card-alt);
@@ -73,6 +98,10 @@
       cursor: pointer;
       transition: background 0.15s, border-color 0.15s;
     }
+    .slide-list-item.is-padrao {
+      background: #192131;
+      border-style: dashed;
+    }
     .slide-list-item.active {
       background: #2f3a52;
       border-color: var(--accent-gold);
@@ -81,17 +110,40 @@
     .slide-list-item .s-title {
       font-weight: 700;
       font-size: 0.92rem;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
     }
     .slide-list-item .s-body {
-      font-size: 0.83rem;
-      color: #c2cad6;
+      font-size: 0.84rem;
+      color: #cbd5e1;
       white-space: normal;
       word-wrap: break-word;
       overflow-wrap: break-word;
-      line-height: 1.35;
+      line-height: 1.38;
+      margin-top: 2px;
     }
     .slide-list-item.active .s-body {
       color: #f6e7bd;
+    }
+    .rm-row-item {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 8px 10px;
+      margin-bottom: 6px;
+      border-radius: 8px;
+      background: var(--bg-card-alt);
+      border: 1px solid transparent;
+      gap: 8px;
+    }
+    .rm-row-item:hover {
+      border-color: var(--border-soft);
+    }
+    .rm-touch-btn {
+      min-width: 38px;
+      min-height: 38px;
     }
     .bottom-nav-bar {
       position: fixed;
@@ -101,14 +153,14 @@
       z-index: 60;
       background: #0f1218;
       border-top: 1px solid var(--border-soft);
-      padding: 8px 10px;
+      padding: 8px 10px calc(8px + env(safe-area-inset-bottom, 0px)) 10px;
       display: flex;
       gap: 8px;
     }
     .btn-nav-huge {
       flex: 1;
-      min-height: 54px;
-      font-size: 1.08rem;
+      min-height: 52px;
+      font-size: 1.05rem;
       font-weight: 700;
       border-radius: 10px;
       display: flex;
@@ -122,13 +174,23 @@
       margin-bottom: 10px;
     }
     .tab-pill-btn {
-      flex: 1 1 0;
+      flex: 1 1 auto;
       min-width: 0;
+      min-height: 40px;
       border-radius: 8px;
       font-weight: 600;
       font-size: 0.84rem;
       white-space: nowrap;
-      padding: 0.42rem 0.35rem;
+      padding: 0.42rem 0.55rem;
+    }
+    @media (max-width: 380px) {
+      .tab-pill-btn {
+        font-size: 0.78rem;
+        padding: 0.4rem 0.35rem;
+      }
+    }
+    .rm-modal-overlay {
+      background: rgba(8, 10, 14, 0.78);
     }
   </style>
 </head>
@@ -138,55 +200,56 @@
     <div>
       <strong style="color: var(--accent-gold);"><i class="fas fa-wifi mr-1"></i> Controle ICM</strong>
       <div class="d-flex align-items-center mt-1" style="gap: 6px;">
-        <span id="rmConnBadge" class="badge badge-secondary">Conectando...</span>
-        <span id="rmTelaoBadge" class="badge badge-secondary">Telão: --</span>
+        <span id="rmConnBadge" class="badge badge-secondary" aria-live="polite">Conectando...</span>
+        <span id="rmTelaoBadge" class="badge badge-secondary" aria-live="polite">Telão: --</span>
       </div>
     </div>
     <div class="d-flex align-items-center" style="gap: 6px;">
-      <button type="button" id="rmBtnSync" class="btn btn-sm btn-outline-secondary" title="Atualizar agora"><i class="fas fa-sync-alt"></i></button>
-      <button type="button" id="rmBtnPinLogout" class="btn btn-sm btn-outline-secondary" style="display:none;" title="Alterar PIN"><i class="fas fa-key"></i></button>
+      <button type="button" id="rmBtnSync" class="btn btn-sm btn-outline-light" title="Atualizar agora" aria-label="Atualizar estado do painel"><i class="fas fa-sync-alt"></i></button>
+      <button type="button" id="rmBtnPinLogout" class="btn btn-sm btn-outline-warning" style="display:none;" title="Alterar PIN" aria-label="Alterar PIN de acesso"><i class="fas fa-key"></i></button>
     </div>
   </header>
 
   <!-- Tela de PIN -->
   <main class="container pt-3" id="pinAuthSection" style="display:none; max-width: 420px;">
     <div class="remote-card text-center py-4">
-      <i class="fas fa-lock fa-3x text-warning mb-3"></i>
+      <i class="fas fa-lock fa-3x text-warning mb-3" aria-hidden="true"></i>
       <h5>Acesso Protegido por PIN</h5>
       <p class="text-muted small mb-3">Digite o PIN de 4 dígitos exibido no painel do computador.</p>
+      <label for="rmPinInput" class="sr-only">PIN de acesso</label>
       <input type="tel" inputmode="numeric" maxlength="6" id="rmPinInput" class="form-control form-control-lg text-center font-weight-bold mb-3 bg-dark text-light border-secondary" placeholder="PIN (ex: 1234)" style="letter-spacing: 6px; font-size: 1.5rem;">
-      <div id="rmPinError" class="text-danger small mb-2" style="display:none;"></div>
+      <div id="rmPinError" class="text-danger small mb-2" role="alert" style="display:none;"></div>
       <button type="button" id="rmBtnSubmitPin" class="btn btn-warning btn-lg btn-block font-weight-bold">Conectar ao Painel</button>
     </div>
   </main>
 
   <!-- Aplicativo Remoto -->
   <main class="container pt-2" id="remoteAppSection" style="display:none; max-width: 640px;">
-    <div id="rmHostOfflineAlert" class="alert alert-warning py-2 px-3 small mb-2" style="display:none;">
+    <div id="rmHostOfflineAlert" class="alert alert-warning py-2 px-3 small mb-2" role="status" style="display:none;">
       <i class="fas fa-exclamation-triangle mr-1"></i> O painel principal (<code>index.html</code>) não está aberto no computador no momento.
     </div>
 
     <!-- Alternância de abas -->
-    <div class="tab-pill-row">
-      <button type="button" id="rmTabBtnLive" class="btn btn-sm btn-primary tab-pill-btn"><i class="fas fa-tv mr-1"></i> Ao Vivo</button>
-      <button type="button" id="rmTabBtnQueue" class="btn btn-sm btn-outline-secondary tab-pill-btn"><i class="fas fa-list-ul mr-1"></i> Fila &amp; Acervo</button>
-      <button type="button" id="rmTabBtnBible" class="btn btn-sm btn-outline-secondary tab-pill-btn"><i class="fas fa-book mr-1"></i> Bíblia</button>
+    <div class="tab-pill-row" role="tablist" aria-label="Seções do controle remoto">
+      <button type="button" role="tab" aria-selected="true" id="rmTabBtnLive" class="btn btn-sm btn-primary tab-pill-btn"><i class="fas fa-tv mr-1"></i> Ao Vivo</button>
+      <button type="button" role="tab" aria-selected="false" id="rmTabBtnQueue" class="btn btn-sm btn-outline-light tab-pill-btn"><i class="fas fa-list-ul mr-1"></i> Fila &amp; Acervo</button>
+      <button type="button" role="tab" aria-selected="false" id="rmTabBtnBible" class="btn btn-sm btn-outline-light tab-pill-btn"><i class="fas fa-book mr-1"></i> Bíblia</button>
     </div>
 
     <!-- ABA 1: AO VIVO -->
-    <section id="rmTabLive">
-      <!-- Controles rápidos -->
-      <div class="d-flex mb-2" style="gap: 6px;">
-        <button type="button" id="rmBtnBlackout" class="btn btn-outline-danger btn-live-action flex-fill">
+    <section id="rmTabLive" role="tabpanel" aria-labelledby="rmTabBtnLive">
+      <!-- Controles rápidos em grade responsiva (4 colunas ou 2x2 em telas estreitas) -->
+      <div class="quick-actions-grid" role="toolbar" aria-label="Controles de culto">
+        <button type="button" id="rmBtnBlackout" class="btn btn-outline-danger btn-live-action">
           <i class="fas fa-eye-slash"></i> Blackout
         </button>
-        <button type="button" id="rmBtnFreeze" class="btn btn-outline-info btn-live-action flex-fill">
+        <button type="button" id="rmBtnFreeze" class="btn btn-outline-info btn-live-action">
           <i class="fas fa-snowflake"></i> Congelar
         </button>
-        <button type="button" id="rmBtnCountdown" class="btn btn-outline-warning btn-live-action flex-fill" title="Contagem Regressiva Pré-Culto">
+        <button type="button" id="rmBtnCountdown" class="btn btn-outline-warning btn-live-action" title="Contagem Regressiva Pré-Culto">
           <i class="fas fa-stopwatch"></i> Timer
         </button>
-        <button type="button" id="rmBtnPadrao" class="btn btn-outline-light btn-live-action flex-fill">
+        <button type="button" id="rmBtnPadrao" class="btn btn-outline-light btn-live-action">
           <i class="fas fa-home"></i> Padrão
         </button>
       </div>
@@ -202,22 +265,22 @@
           <div id="rmCountdownTitle" class="small text-muted font-weight-bold mt-1">O CULTO INICIARÁ EM</div>
         </div>
         <div class="d-flex" style="gap: 6px;">
-          <button type="button" id="rmBtnCountdownPause" class="btn btn-sm btn-outline-warning flex-fill font-weight-bold">
+          <button type="button" id="rmBtnCountdownPause" class="btn btn-sm btn-outline-warning flex-fill font-weight-bold rm-touch-btn">
             <i class="fas fa-pause"></i> Pausar
           </button>
-          <button type="button" id="rmBtnCountdownAdd1" class="btn btn-sm btn-outline-secondary font-weight-bold" title="Adicionar 1 minuto">+1m</button>
-          <button type="button" id="rmBtnCountdownSub1" class="btn btn-sm btn-outline-secondary font-weight-bold" title="Reduzir 1 minuto">-1m</button>
-          <button type="button" id="rmBtnCountdownStop" class="btn btn-sm btn-outline-danger flex-fill font-weight-bold">
+          <button type="button" id="rmBtnCountdownAdd1" class="btn btn-sm btn-outline-light font-weight-bold rm-touch-btn" title="Adicionar 1 minuto">+1m</button>
+          <button type="button" id="rmBtnCountdownSub1" class="btn btn-sm btn-outline-light font-weight-bold rm-touch-btn" title="Reduzir 1 minuto">-1m</button>
+          <button type="button" id="rmBtnCountdownStop" class="btn btn-sm btn-outline-danger flex-fill font-weight-bold rm-touch-btn">
             <i class="fas fa-stop"></i> Parar
           </button>
         </div>
       </div>
 
       <!-- Slide Atual -->
-      <div class="remote-card">
-        <div class="d-flex justify-content-between align-items-center mb-2">
-          <span class="badge badge-warning text-dark font-weight-bold" id="rmActiveCounter">NO AR: 0 / 0</span>
-          <small class="text-info font-weight-bold" id="rmActiveTitle">Tela Padrão</small>
+      <div class="remote-card" aria-live="polite">
+        <div class="d-flex justify-content-between align-items-start mb-2" style="gap: 8px;">
+          <span class="badge badge-warning text-dark font-weight-bold flex-shrink-0" id="rmActiveCounter">NO AR: 0 / 0</span>
+          <small class="text-info font-weight-bold text-right" id="rmActiveTitle">Tela Padrão</small>
         </div>
         <div class="slide-live-text" id="rmActiveBody">Aguardando projeção...</div>
         <div class="slide-next-preview" id="rmNextPreview">Próximo: --</div>
@@ -229,53 +292,58 @@
           <strong class="text-info small"><i class="fas fa-video mr-1"></i> CONTROLE DE VÍDEO</strong>
           <span id="rmVidTimeLabel" class="font-weight-bold small" style="font-family: monospace;">00:00 / 00:00</span>
         </div>
+        <label for="rmVidSlider" class="sr-only">Progresso do vídeo</label>
         <input type="range" id="rmVidSlider" class="custom-range mb-2" min="0" max="100" step="0.1" value="0">
         <div class="d-flex" style="gap: 6px;">
-          <button type="button" id="rmVidToggle" class="btn btn-primary flex-fill font-weight-bold"><i class="fas fa-play"></i> Play</button>
-          <button type="button" id="rmVidRestart" class="btn btn-secondary" title="Reiniciar"><i class="fas fa-redo-alt"></i></button>
-          <button type="button" id="rmVidBack10" class="btn btn-secondary">-10s</button>
-          <button type="button" id="rmVidFwd10" class="btn btn-secondary">+10s</button>
+          <button type="button" id="rmVidToggle" class="btn btn-primary flex-fill font-weight-bold rm-touch-btn"><i class="fas fa-play"></i> Play</button>
+          <button type="button" id="rmVidRestart" class="btn btn-secondary rm-touch-btn" title="Reiniciar" aria-label="Reiniciar vídeo"><i class="fas fa-redo-alt"></i></button>
+          <button type="button" id="rmVidBack10" class="btn btn-secondary rm-touch-btn">-10s</button>
+          <button type="button" id="rmVidFwd10" class="btn btn-secondary rm-touch-btn">+10s</button>
         </div>
       </div>
 
       <!-- Lista de slides Ao Vivo -->
       <div class="mb-2 d-flex justify-content-between align-items-center">
         <strong class="small text-uppercase text-muted">Estrofes / Slides da Transmissão</strong>
+        <button type="button" id="rmBtnFocusActiveSlide" class="btn btn-xs btn-outline-secondary py-0 px-2" style="font-size: 0.74rem; display:none;" title="Centralizar no slide ativo">Ir ao atual</button>
       </div>
       <div id="rmSlideList"></div>
     </section>
 
     <!-- ABA 2: FILA & ACERVO -->
-    <section id="rmTabQueue" style="display:none;">
+    <section id="rmTabQueue" role="tabpanel" aria-labelledby="rmTabBtnQueue" style="display:none;">
       <div class="remote-card">
-        <h6 class="text-warning mb-2"><i class="fas fa-list-ol mr-1"></i> Fila para Projeção</h6>
+        <div class="d-flex justify-content-between align-items-center mb-2">
+          <h6 class="text-warning mb-0"><i class="fas fa-list-ol mr-1"></i> Fila para Projeção</h6>
+          <button type="button" id="rmBtnClearQueue" class="btn btn-sm btn-outline-danger py-0 px-2" style="font-size: 0.76rem; display:none;" title="Limpar fila de projeção">Limpar fila</button>
+        </div>
         <div id="rmQueueList"></div>
       </div>
 
       <div class="remote-card">
         <h6 class="text-info mb-2"><i class="fas fa-search mr-1"></i> Adicionar do Acervo</h6>
         <div class="input-group input-group-sm mb-2">
-          <input type="text" id="rmLibSearch" class="form-control bg-dark text-light border-secondary" placeholder="Pesquisar hino, vídeo, imagem ou aviso...">
+          <input type="text" id="rmLibSearch" class="form-control bg-dark text-light border-secondary" placeholder="Pesquisar hino, vídeo, imagem ou aviso..." aria-label="Pesquisar no acervo" autocomplete="off">
           <div class="input-group-append">
-            <button type="button" id="rmBtnClearLibSearch" class="btn btn-outline-secondary"><i class="fas fa-times"></i></button>
+            <button type="button" id="rmBtnClearLibSearch" class="btn btn-outline-light" title="Limpar busca" aria-label="Limpar busca do acervo" style="display:none;"><i class="fas fa-times"></i></button>
           </div>
         </div>
-        <div class="btn-group btn-group-sm d-flex mb-2" role="group">
+        <div class="btn-group btn-group-sm d-flex mb-2" role="group" aria-label="Filtrar categoria do acervo">
           <button type="button" class="btn btn-primary rm-lib-filter flex-fill" data-cat="all">Todos</button>
-          <button type="button" class="btn btn-outline-secondary rm-lib-filter flex-fill" data-cat="songs">Louvores</button>
-          <button type="button" class="btn btn-outline-secondary rm-lib-filter flex-fill" data-cat="media">Mídias</button>
-          <button type="button" class="btn btn-outline-secondary rm-lib-filter flex-fill" data-cat="warnings">Avisos</button>
+          <button type="button" class="btn btn-outline-light rm-lib-filter flex-fill" data-cat="songs">Louvores</button>
+          <button type="button" class="btn btn-outline-light rm-lib-filter flex-fill" data-cat="media">Mídias</button>
+          <button type="button" class="btn btn-outline-light rm-lib-filter flex-fill" data-cat="warnings">Avisos</button>
         </div>
         <div id="rmLibResults" style="max-height: 45vh; overflow-y: auto;"></div>
       </div>
     </section>
 
     <!-- ABA 3: TEXTO BÍBLICO -->
-    <section id="rmTabBible" style="display:none;">
+    <section id="rmTabBible" role="tabpanel" aria-labelledby="rmTabBtnBible" style="display:none;">
       <div class="remote-card">
         <div class="d-flex justify-content-between align-items-center mb-2">
           <h6 class="text-warning mb-0"><i class="fas fa-book mr-1"></i> Adicionar Texto Bíblico</h6>
-          <select id="rmBibleVersion" class="form-control form-control-sm bg-dark text-light border-secondary" style="width: auto; min-width: 90px;">
+          <select id="rmBibleVersion" class="form-control form-control-sm bg-dark text-light border-secondary" aria-label="Versão da Bíblia" style="width: auto; min-width: 90px;">
             <option value="acf">ACF</option>
             <option value="nvi">NVI</option>
           </select>
@@ -286,9 +354,9 @@
         </div>
 
         <div class="input-group input-group-sm mb-2">
-          <input type="text" id="rmBibleSearchInput" class="form-control bg-dark text-light border-secondary" placeholder="Ex: Jo 3:16, Sl 23:1-6 ou palavra-chave...">
+          <input type="text" id="rmBibleSearchInput" class="form-control bg-dark text-light border-secondary" placeholder="Ex: Jo 3:16, Sl 23:1-6 ou palavra-chave..." aria-label="Buscar versículo ou referência" autocomplete="off">
           <div class="input-group-append">
-            <button type="button" id="rmBtnBibleClearSearch" class="btn btn-outline-secondary" title="Limpar busca"><i class="fas fa-times"></i></button>
+            <button type="button" id="rmBtnBibleClearSearch" class="btn btn-outline-light" title="Limpar busca" aria-label="Limpar busca bíblica" style="display:none;"><i class="fas fa-times"></i></button>
           </div>
         </div>
         <div id="rmBibleSearchResults" class="mb-2" style="max-height: 26vh; overflow-y: auto; display:none;"></div>
@@ -321,10 +389,10 @@
         </div>
 
         <div class="d-flex" style="gap: 8px;">
-          <button type="button" id="rmBtnBibleAddQueue" class="btn btn-outline-success flex-fill font-weight-bold">
+          <button type="button" id="rmBtnBibleAddQueue" class="btn btn-outline-success flex-fill font-weight-bold btn-live-action">
             <i class="fas fa-plus mr-1"></i> Adicionar à Fila
           </button>
-          <button type="button" id="rmBtnBibleProjectNow" class="btn btn-warning text-dark flex-fill font-weight-bold">
+          <button type="button" id="rmBtnBibleProjectNow" class="btn btn-warning text-dark flex-fill font-weight-bold btn-live-action">
             <i class="fas fa-tv mr-1"></i> Projetar Agora
           </button>
         </div>
@@ -343,21 +411,21 @@
   </div>
 
   <!-- Modal de Configuração de Contagem no Celular -->
-  <div class="modal fade" id="rmModalCountdown" tabindex="-1" role="dialog" aria-hidden="true">
+  <div class="modal fade rm-modal-overlay" id="rmModalCountdown" tabindex="-1" role="dialog" aria-modal="true" aria-labelledby="rmCountdownModalTitle" aria-hidden="true">
     <div class="modal-dialog modal-dialog-centered" role="document">
       <div class="modal-content text-light bg-dark border-secondary">
         <div class="modal-header border-secondary">
-          <h5 class="modal-title"><i class="fas fa-stopwatch text-warning mr-2"></i> Iniciar Contagem no Telão</h5>
-          <button type="button" class="close text-light" data-dismiss="modal" aria-label="Close"><span>&times;</span></button>
+          <h5 class="modal-title" id="rmCountdownModalTitle"><i class="fas fa-stopwatch text-warning mr-2"></i> Iniciar Contagem no Telão</h5>
+          <button type="button" class="close text-light" data-dismiss="modal" aria-label="Fechar"><span>&times;</span></button>
         </div>
         <div class="modal-body">
           <label class="small text-muted mb-2 font-weight-bold text-uppercase">Escolha a Duração:</label>
           <div class="d-flex flex-wrap mb-3" style="gap: 6px;">
-            <button type="button" class="btn btn-outline-warning btn-rm-preset flex-fill" data-sec="60">1 min</button>
-            <button type="button" class="btn btn-outline-warning btn-rm-preset flex-fill" data-sec="120">2 min</button>
-            <button type="button" class="btn btn-outline-warning btn-rm-preset flex-fill" data-sec="180">3 min</button>
-            <button type="button" class="btn btn-outline-warning btn-rm-preset flex-fill" data-sec="300">5 min</button>
-            <button type="button" class="btn btn-outline-warning btn-rm-preset flex-fill" data-sec="600">10 min</button>
+            <button type="button" class="btn btn-outline-warning btn-rm-preset flex-fill rm-touch-btn" data-sec="60">1 min</button>
+            <button type="button" class="btn btn-outline-warning btn-rm-preset flex-fill rm-touch-btn" data-sec="120">2 min</button>
+            <button type="button" class="btn btn-outline-warning btn-rm-preset flex-fill rm-touch-btn" data-sec="180">3 min</button>
+            <button type="button" class="btn btn-outline-warning btn-rm-preset flex-fill rm-touch-btn" data-sec="300">5 min</button>
+            <button type="button" class="btn btn-outline-warning btn-rm-preset flex-fill rm-touch-btn" data-sec="600">10 min</button>
           </div>
           <div class="form-group mb-2">
             <label for="rmInputCountdownMin" class="small text-muted mb-1">Ou digite os minutos:</label>
@@ -365,7 +433,7 @@
           </div>
         </div>
         <div class="modal-footer border-secondary">
-          <button type="button" id="rmBtnStartCountdownSubmit" class="btn btn-success btn-block font-weight-bold"><i class="fas fa-play mr-1"></i> Iniciar no Telão</button>
+          <button type="button" id="rmBtnStartCountdownSubmit" class="btn btn-success btn-block font-weight-bold btn-live-action"><i class="fas fa-play mr-1"></i> Iniciar no Telão</button>
         </div>
       </div>
     </div>
@@ -388,6 +456,31 @@
       var currentState = { activeSlide: 0, totalSlides: 0, slides: [], queue: [], isBlackout: false, isFrozen: false, telaoConnected: false };
       var currentLibrary = { songs: [], media: [], warnings: [] };
       var activeLibCat = 'all';
+      var countdownLocalInterval = null;
+      var libSearchTimer = null;
+      var bibleSearchTimer = null;
+      var lastRenderedSlidesSig = '';
+      var lastRenderedQueueSig = '';
+
+      function normalizeSearchText(str) {
+        return String(str || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
+      }
+
+      function fillSelectOptions(selEl, items, selectedValue) {
+        if (!selEl) return;
+        var frag = document.createDocumentFragment();
+        for (var i = 0; i < items.length; i++) {
+          var opt = document.createElement('option');
+          opt.value = items[i].value;
+          opt.textContent = items[i].text;
+          frag.appendChild(opt);
+        }
+        selEl.innerHTML = '';
+        selEl.appendChild(frag);
+        if (selectedValue !== undefined && selectedValue !== null) {
+          selEl.value = String(selectedValue);
+        }
+      }
 
       function formatTime(sec) {
         var total = Math.floor(Math.max(0, Number(sec) || 0));
@@ -426,6 +519,7 @@
       }
 
       function showPinScreen(errorText) {
+        stopLocalCountdownTicker();
         if (sseSource) {
           try { sseSource.close(); } catch (e) {}
           sseSource = null;
@@ -449,8 +543,53 @@
         document.getElementById('rmBtnPinLogout').style.display = 'inline-block';
       }
 
-      var lastRenderedSlidesSig = "";
-      var lastRenderedQueueSig = "";
+      function updateCountdownDigitsOnly(cd) {
+        if (!cd || !cd.active) return;
+        var remaining = cd.paused
+          ? Math.max(0, cd.remainingSec || 0)
+          : (cd.targetEndTime ? Math.max(0, Math.ceil((cd.targetEndTime - Date.now()) / 1000)) : Math.max(0, cd.remainingSec || 0));
+
+        var m = Math.floor(remaining / 60);
+        var s = remaining % 60;
+        var timeStr = (m < 10 ? '0' : '') + m + ':' + (s < 10 ? '0' : '') + s;
+        var digitsEl = document.getElementById('rmCountdownDigits');
+        if (digitsEl && digitsEl.textContent !== timeStr) digitsEl.textContent = timeStr;
+
+        var statusBadge = document.getElementById('rmCountdownStatusBadge');
+        if (statusBadge) {
+          if (cd.isComplete || remaining <= 0) {
+            statusBadge.className = 'badge badge-danger font-weight-bold';
+            statusBadge.textContent = 'FINALIZADO';
+          } else if (cd.paused) {
+            statusBadge.className = 'badge badge-warning text-dark font-weight-bold';
+            statusBadge.textContent = 'PAUSADO';
+          } else {
+            statusBadge.className = 'badge badge-success font-weight-bold';
+            statusBadge.textContent = 'ATIVO';
+          }
+        }
+      }
+
+      function stopLocalCountdownTicker() {
+        if (countdownLocalInterval) {
+          clearInterval(countdownLocalInterval);
+          countdownLocalInterval = null;
+        }
+      }
+
+      function syncLocalCountdownTicker(cd) {
+        if (cd && cd.active && !cd.paused) {
+          if (!countdownLocalInterval) {
+            countdownLocalInterval = setInterval(function() {
+              if (!document.hidden && currentState && currentState.countdown && currentState.countdown.active) {
+                updateCountdownDigitsOnly(currentState.countdown);
+              }
+            }, 500);
+          }
+        } else {
+          stopLocalCountdownTicker();
+        }
+      }
 
       function renderState(st) {
         if (!st) return;
@@ -465,60 +604,28 @@
         var btnB = document.getElementById('rmBtnBlackout');
         var btnF = document.getElementById('rmBtnFreeze');
         var btnCd = document.getElementById('rmBtnCountdown');
-        if (btnB) {
-          btnB.className = 'btn btn-live-action flex-fill ' + (st.isBlackout ? 'btn-danger' : 'btn-outline-danger');
-        }
-        if (btnF) {
-          btnF.className = 'btn btn-live-action flex-fill ' + (st.isFrozen ? 'btn-info' : 'btn-outline-info');
-        }
+        if (btnB) btnB.className = 'btn btn-live-action ' + (st.isBlackout ? 'btn-danger' : 'btn-outline-danger');
+        if (btnF) btnF.className = 'btn btn-live-action ' + (st.isFrozen ? 'btn-info' : 'btn-outline-info');
 
         var cd = st.countdown;
         var cdCard = document.getElementById('rmCountdownCard');
         if (cd && cd.active) {
-          if (btnCd) btnCd.className = 'btn btn-live-action flex-fill btn-warning text-dark font-weight-bold';
+          if (btnCd) btnCd.className = 'btn btn-live-action btn-warning text-dark font-weight-bold';
           if (cdCard) {
             cdCard.style.display = 'block';
-            var remaining = 0;
-            if (cd.paused) {
-              remaining = Math.max(0, cd.remainingSec || 0);
-            } else if (cd.targetEndTime) {
-              remaining = Math.max(0, Math.ceil((cd.targetEndTime - Date.now()) / 1000));
-            } else {
-              remaining = Math.max(0, cd.remainingSec || 0);
-            }
-
-            var m = Math.floor(remaining / 60);
-            var s = remaining % 60;
-            var timeStr = (m < 10 ? '0' : '') + m + ':' + (s < 10 ? '0' : '') + s;
-
-            var digitsEl = document.getElementById('rmCountdownDigits');
-            if (digitsEl) digitsEl.textContent = timeStr;
-
+            updateCountdownDigitsOnly(cd);
             var titleEl = document.getElementById('rmCountdownTitle');
             if (titleEl && cd.title) titleEl.textContent = cd.title;
-
-            var statusBadge = document.getElementById('rmCountdownStatusBadge');
-            if (statusBadge) {
-              if (cd.isComplete || remaining <= 0) {
-                statusBadge.className = 'badge badge-danger font-weight-bold';
-                statusBadge.textContent = 'FINALIZADO';
-              } else if (cd.paused) {
-                statusBadge.className = 'badge badge-warning text-dark font-weight-bold';
-                statusBadge.textContent = 'PAUSADO';
-              } else {
-                statusBadge.className = 'badge badge-success font-weight-bold';
-                statusBadge.textContent = 'ATIVO';
-              }
-            }
-
             var btnPause = document.getElementById('rmBtnCountdownPause');
             if (btnPause) {
               btnPause.innerHTML = cd.paused ? '<i class="fas fa-play"></i> Retomar' : '<i class="fas fa-pause"></i> Pausar';
             }
           }
+          syncLocalCountdownTicker(cd);
         } else {
-          if (btnCd) btnCd.className = 'btn btn-live-action flex-fill btn-outline-warning';
+          if (btnCd) btnCd.className = 'btn btn-live-action btn-outline-warning';
           if (cdCard) cdCard.style.display = 'none';
+          stopLocalCountdownTicker();
         }
 
         var slides = Array.isArray(st.slides) ? st.slides : [];
@@ -530,10 +637,13 @@
           ? ('NO AR: ' + (activeIdx + 1) + ' / ' + slides.length)
           : 'NO AR: 0 / 0';
         document.getElementById('rmActiveTitle').textContent = cur ? cur.title : 'Lista Vazia';
-        document.getElementById('rmActiveBody').textContent = cur ? (cur.text || cur.title) : 'Adicione louvores ou mídias no computador.';
+        document.getElementById('rmActiveBody').textContent = cur ? (cur.text || cur.title) : 'Adicione louvores ou mídias no computador ou na aba Fila & Acervo.';
         document.getElementById('rmNextPreview').textContent = next
           ? ('Próximo: ' + next.title + (next.text && !next.isTelaPadrao ? ' — ' + next.text.replace(/\n/g, ' ') : ''))
           : 'Próximo: Fim da fila';
+
+        var focusBtn = document.getElementById('rmBtnFocusActiveSlide');
+        if (focusBtn) focusBtn.style.display = slides.length > 5 ? 'inline-block' : 'none';
 
         var vidCard = document.getElementById('rmVideoCard');
         if (cur && cur.isVideo) {
@@ -551,19 +661,14 @@
             label.textContent = formatTime(vInfo.currentTime) + ' / ' + formatTime(vInfo.duration);
           }
           if (toggleBtn) {
-            if (vInfo.paused) {
-              toggleBtn.className = 'btn btn-primary flex-fill font-weight-bold';
-              toggleBtn.innerHTML = '<i class="fas fa-play"></i> Play';
-            } else {
-              toggleBtn.className = 'btn btn-warning flex-fill font-weight-bold';
-              toggleBtn.innerHTML = '<i class="fas fa-pause"></i> Pausar';
-            }
+            toggleBtn.className = 'btn flex-fill font-weight-bold rm-touch-btn ' + (vInfo.paused ? 'btn-primary' : 'btn-warning');
+            toggleBtn.innerHTML = vInfo.paused ? '<i class="fas fa-play"></i> Play' : '<i class="fas fa-pause"></i> Pausar';
           }
         } else {
           vidCard.style.display = 'none';
         }
 
-        // Renderiza lista Ao Vivo com reconciliação diferencial
+        // Renderiza lista Ao Vivo com reconciliação diferencial e DocumentFragment
         var listEl = document.getElementById('rmSlideList');
         var slidesSig = slides.map(function(s) { return s.index + ':' + s.title + ':' + (s.text ? s.text.length : 0); }).join('|');
         if (slidesSig !== lastRenderedSlidesSig) {
@@ -572,23 +677,39 @@
           if (slides.length === 0) {
             listEl.innerHTML = '<div class="text-muted text-center p-3 small">Nenhum item na lista Ao Vivo.</div>';
           } else {
+            var sFrag = document.createDocumentFragment();
             slides.forEach(function(s) {
               var item = document.createElement('div');
-              item.className = 'slide-list-item' + (s.index === activeIdx ? ' active' : '');
+              item.className = 'slide-list-item' + (s.isTelaPadrao ? ' is-padrao' : '') + (s.index === activeIdx ? ' active' : '');
               item.dataset.slideIndex = s.index;
+
               var titleDiv = document.createElement('div');
               titleDiv.className = 's-title';
-              titleDiv.textContent = (s.index + 1) + '. ' + s.title;
-              var bodyDiv = document.createElement('div');
-              bodyDiv.className = 's-body';
-              bodyDiv.textContent = s.text ? s.text.replace(/\n/g, ' ') : '';
+              var titleSpan = document.createElement('span');
+              titleSpan.textContent = (s.index + 1) + '. ' + s.title;
+              titleDiv.appendChild(titleSpan);
+
+              if (s.isVideo || s.isImage) {
+                var badge = document.createElement('span');
+                badge.className = 'badge ' + (s.isVideo ? 'badge-info' : 'badge-warning text-dark');
+                badge.textContent = s.isVideo ? 'Vídeo' : 'Imagem';
+                titleDiv.appendChild(badge);
+              }
+
               item.appendChild(titleDiv);
-              item.appendChild(bodyDiv);
+              if (s.text && !s.isTelaPadrao) {
+                var bodyDiv = document.createElement('div');
+                bodyDiv.className = 's-body';
+                bodyDiv.textContent = s.text.replace(/\n/g, ' ');
+                item.appendChild(bodyDiv);
+              }
+
               item.addEventListener('click', function() {
                 sendCommand({ type: 'GOTO_SLIDE', slideIndex: s.index });
               });
-              listEl.appendChild(item);
+              sFrag.appendChild(item);
             });
+            listEl.appendChild(sFrag);
           }
         } else {
           listEl.querySelectorAll('.slide-list-item').forEach(function(el) {
@@ -603,7 +724,10 @@
 
         // Renderiza fila (#projections) com reconciliação diferencial
         var qEl = document.getElementById('rmQueueList');
+        var clearQBtn = document.getElementById('rmBtnClearQueue');
         var queue = Array.isArray(st.queue) ? st.queue : [];
+        if (clearQBtn) clearQBtn.style.display = queue.length > 0 ? 'inline-block' : 'none';
+
         var queueSig = queue.map(function(q) { return q.index + ':' + q.label; }).join('|');
         if (queueSig !== lastRenderedQueueSig) {
           lastRenderedQueueSig = queueSig;
@@ -611,10 +735,10 @@
           if (queue.length === 0) {
             qEl.innerHTML = '<p class="text-muted small mb-0">Fila vazia.</p>';
           } else {
+            var qFrag = document.createDocumentFragment();
             queue.forEach(function(q) {
               var row = document.createElement('div');
-              row.className = 'd-flex justify-content-between align-items-center p-2 mb-1 rounded';
-              row.style.background = '#262c3a';
+              row.className = 'rm-row-item';
               var span = document.createElement('span');
               span.className = 'small font-weight-bold flex-fill';
               span.style.cursor = 'pointer';
@@ -625,7 +749,8 @@
               });
               var delBtn = document.createElement('button');
               delBtn.type = 'button';
-              delBtn.className = 'btn btn-sm btn-outline-danger ml-2';
+              delBtn.className = 'btn btn-sm btn-outline-danger rm-touch-btn';
+              delBtn.setAttribute('aria-label', 'Remover ' + q.label + ' da fila');
               delBtn.innerHTML = '<i class="fas fa-times"></i>';
               delBtn.addEventListener('click', function(e) {
                 e.stopPropagation();
@@ -633,20 +758,23 @@
               });
               row.appendChild(span);
               row.appendChild(delBtn);
-              qEl.appendChild(row);
+              qFrag.appendChild(row);
             });
+            qEl.appendChild(qFrag);
           }
         }
       }
 
-      function normalizeStr(s) {
-        return String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
-      }
-
       function renderLibrary() {
         var box = document.getElementById('rmLibResults');
-        if (!box) return;
-        var q = normalizeStr(document.getElementById('rmLibSearch').value || '');
+        var searchEl = document.getElementById('rmLibSearch');
+        var clearBtn = document.getElementById('rmBtnClearLibSearch');
+        if (!box || !searchEl) return;
+
+        var rawVal = searchEl.value || '';
+        if (clearBtn) clearBtn.style.display = rawVal.trim() ? 'inline-block' : 'none';
+
+        var q = normalizeSearchText(rawVal);
         var pool = [];
         if (activeLibCat === 'all' || activeLibCat === 'songs') pool = pool.concat(currentLibrary.songs || []);
         if (activeLibCat === 'all' || activeLibCat === 'media') pool = pool.concat(currentLibrary.media || []);
@@ -655,7 +783,7 @@
         var terms = q.split(' ').filter(Boolean);
         var filtered = pool.filter(function(item) {
           if (terms.length === 0) return true;
-          var hay = normalizeStr((item.title || '') + ' ' + (item.folder || ''));
+          var hay = normalizeSearchText((item.title || '') + ' ' + (item.folder || ''));
           return terms.every(function(t) { return hay.indexOf(t) !== -1; });
         });
 
@@ -665,10 +793,10 @@
           box.innerHTML = '<p class="text-muted small text-center p-2 mb-0">Nenhum item encontrado.</p>';
           return;
         }
+        var lFrag = document.createDocumentFragment();
         capped.forEach(function(item) {
           var row = document.createElement('div');
-          row.className = 'd-flex justify-content-between align-items-center p-2 mb-1 rounded';
-          row.style.background = '#262c3a';
+          row.className = 'rm-row-item';
           var info = document.createElement('div');
           info.className = 'flex-fill pr-2';
           var t = document.createElement('div');
@@ -683,7 +811,8 @@
 
           var addBtn = document.createElement('button');
           addBtn.type = 'button';
-          addBtn.className = 'btn btn-sm btn-primary';
+          addBtn.className = 'btn btn-sm btn-primary rm-touch-btn';
+          addBtn.setAttribute('aria-label', 'Adicionar ' + item.title + ' à fila');
           addBtn.innerHTML = '<i class="fas fa-plus"></i>';
           addBtn.addEventListener('click', function() {
             sendCommand({
@@ -692,18 +821,19 @@
               folderId: item.folderId,
               itemId: item.itemId
             });
-            addBtn.className = 'btn btn-sm btn-success';
+            addBtn.className = 'btn btn-sm btn-success rm-touch-btn';
             addBtn.innerHTML = '<i class="fas fa-check"></i>';
             setTimeout(function() {
-              addBtn.className = 'btn btn-sm btn-primary';
+              addBtn.className = 'btn btn-sm btn-primary rm-touch-btn';
               addBtn.innerHTML = '<i class="fas fa-plus"></i>';
             }, 900);
           });
 
           row.appendChild(info);
           row.appendChild(addBtn);
-          box.appendChild(row);
+          lFrag.appendChild(row);
         });
+        box.appendChild(lFrag);
       }
 
       function fetchLibrary() {
@@ -727,10 +857,6 @@
       var rmBibleLoadingPromise = null;
       var rmBibleVersionPrefSynced = false;
       var rmBibleAliases = null;
-
-      function normalizeBibleText(str) {
-        return String(str || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ').trim();
-      }
 
       function getRemoteBibleBase(ver) {
         var v = String(ver || 'acf').toLowerCase();
@@ -759,11 +885,11 @@
         ];
         base.forEach(function(bk, idx) {
           if (!bk || !bk.name) return;
-          var n = normalizeBibleText(bk.name);
+          var n = normalizeSearchText(bk.name);
           rmBibleAliases[n] = idx;
           rmBibleAliases[n.replace(/\s+/g, '')] = idx;
           if (bk.abbrev) {
-            var ab = normalizeBibleText(bk.abbrev);
+            var ab = normalizeSearchText(bk.abbrev);
             rmBibleAliases[ab] = idx;
             rmBibleAliases[ab.replace(/\s+/g, '')] = idx;
           }
@@ -778,7 +904,7 @@
         var m = String(query).trim().match(/^([1-3]?\s*[a-zA-ZÀ-ÿ]+)\s*(\d+)(?:[:,\.\s]+(\d+))?(?:\s*-\s*(\d+))?$/i);
         if (!m) return null;
         buildRemoteBibleAliases(base);
-        var rawBook = normalizeBibleText(m[1]);
+        var rawBook = normalizeSearchText(m[1]);
         var bIdx = (rmBibleAliases[rawBook] !== undefined) ? rmBibleAliases[rawBook] : rmBibleAliases[rawBook.replace(/\s+/g, '')];
         if (bIdx === undefined || !base[bIdx] || !base[bIdx].chapters) return null;
         var chapNum = parseInt(m[2], 10);
@@ -833,14 +959,9 @@
         if (!Array.isArray(base)) return;
         var bookSel = document.getElementById('rmBibleBook');
         var prevBook = parseInt(bookSel.value, 10);
-        bookSel.innerHTML = '';
-        base.forEach(function(bk, idx) {
-          var opt = document.createElement('option');
-          opt.value = idx;
-          opt.textContent = bk.name;
-          bookSel.appendChild(opt);
-        });
-        bookSel.value = (!isNaN(prevBook) && prevBook >= 0 && prevBook < base.length) ? prevBook : 0;
+        var items = base.map(function(bk, idx) { return { value: idx, text: bk.name }; });
+        var targetVal = (!isNaN(prevBook) && prevBook >= 0 && prevBook < base.length) ? prevBook : 0;
+        fillSelectOptions(bookSel, items, targetVal);
         populateRemoteBibleChapters();
       }
 
@@ -852,14 +973,10 @@
         var chapters = (base[bIdx] && base[bIdx].chapters) ? base[bIdx].chapters : [];
         var chapSel = document.getElementById('rmBibleChapter');
         var prevChap = parseInt(chapSel.value, 10);
-        chapSel.innerHTML = '';
-        for (var i = 0; i < chapters.length; i++) {
-          var opt = document.createElement('option');
-          opt.value = i;
-          opt.textContent = (i + 1);
-          chapSel.appendChild(opt);
-        }
-        chapSel.value = (!isNaN(prevChap) && prevChap >= 0 && prevChap < chapters.length) ? prevChap : 0;
+        var items = [];
+        for (var i = 0; i < chapters.length; i++) items.push({ value: i, text: String(i + 1) });
+        var targetVal = (!isNaN(prevChap) && prevChap >= 0 && prevChap < chapters.length) ? prevChap : 0;
+        fillSelectOptions(chapSel, items, targetVal);
         populateRemoteBibleVerses();
       }
 
@@ -870,25 +987,11 @@
         var bIdx = parseInt(document.getElementById('rmBibleBook').value, 10) || 0;
         var cIdx = parseInt(document.getElementById('rmBibleChapter').value, 10) || 0;
         var verses = (base[bIdx] && base[bIdx].chapters && base[bIdx].chapters[cIdx]) ? base[bIdx].chapters[cIdx] : [];
-        var fromSel = document.getElementById('rmBibleFrom');
-        var toSel = document.getElementById('rmBibleTo');
-        fromSel.innerHTML = '';
-        toSel.innerHTML = '';
-        for (var v = 0; v < verses.length; v++) {
-          var o1 = document.createElement('option');
-          o1.value = v;
-          o1.textContent = (v + 1);
-          fromSel.appendChild(o1);
-
-          var o2 = document.createElement('option');
-          o2.value = v;
-          o2.textContent = (v + 1);
-          toSel.appendChild(o2);
-        }
-        if (verses.length > 0) {
-          fromSel.value = 0;
-          toSel.value = 0;
-        }
+        var items = [];
+        for (var v = 0; v < verses.length; v++) items.push({ value: v, text: String(v + 1) });
+        var initVal = verses.length > 0 ? 0 : null;
+        fillSelectOptions(document.getElementById('rmBibleFrom'), items, initVal);
+        fillSelectOptions(document.getElementById('rmBibleTo'), items, initVal);
         updateRemoteBiblePreview();
       }
 
@@ -935,7 +1038,10 @@
         var ver = document.getElementById('rmBibleVersion').value || 'acf';
         var base = getRemoteBibleBase(ver);
         var box = document.getElementById('rmBibleSearchResults');
-        var q = (document.getElementById('rmBibleSearchInput').value || '').trim();
+        var qEl = document.getElementById('rmBibleSearchInput');
+        var clearBtn = document.getElementById('rmBtnBibleClearSearch');
+        var q = (qEl ? qEl.value : '').trim();
+        if (clearBtn) clearBtn.style.display = q ? 'inline-block' : 'none';
         if (!q || !Array.isArray(base)) {
           box.style.display = 'none';
           box.innerHTML = '';
@@ -947,20 +1053,27 @@
         var ref = parseRemoteBibleReference(q, base);
         if (ref) {
           var rowRef = document.createElement('div');
-          rowRef.className = 'd-flex justify-content-between align-items-center p-2 mb-1 rounded';
-          rowRef.style.background = '#262c3a';
+          rowRef.className = 'rm-row-item';
           var labelRef = base[ref.b].name + ' ' + (ref.c + 1) + ':' + (ref.from + 1) + (ref.to > ref.from ? ('-' + (ref.to + 1)) : '');
           var infoRef = document.createElement('div');
           infoRef.className = 'flex-fill pr-2';
           infoRef.style.cursor = 'pointer';
-          infoRef.innerHTML = '<div class="small font-weight-bold text-warning">' + labelRef + ' (' + ver.toUpperCase() + ')</div><div class="text-muted" style="font-size:0.78rem;"></div>';
-          infoRef.lastChild.textContent = (base[ref.b].chapters[ref.c][ref.from] || '').slice(0, 120);
+          var rTitle = document.createElement('div');
+          rTitle.className = 'small font-weight-bold text-warning';
+          rTitle.textContent = labelRef + ' (' + ver.toUpperCase() + ')';
+          var rSnippet = document.createElement('div');
+          rSnippet.className = 'text-muted';
+          rSnippet.style.fontSize = '0.78rem';
+          rSnippet.textContent = (base[ref.b].chapters[ref.c][ref.from] || '').slice(0, 120);
+          infoRef.appendChild(rTitle);
+          infoRef.appendChild(rSnippet);
           infoRef.addEventListener('click', function() {
             selectRemoteBiblePassage(ref.b, ref.c, ref.from, ref.to);
           });
           var btnAddRef = document.createElement('button');
           btnAddRef.type = 'button';
-          btnAddRef.className = 'btn btn-sm btn-outline-success';
+          btnAddRef.className = 'btn btn-sm btn-outline-success rm-touch-btn';
+          btnAddRef.setAttribute('aria-label', 'Adicionar ' + labelRef + ' à fila');
           btnAddRef.innerHTML = '<i class="fas fa-plus"></i>';
           btnAddRef.addEventListener('click', function() {
             sendBibleCommand(ref.b, ref.c, ref.from, ref.to, ver, false, btnAddRef);
@@ -971,7 +1084,7 @@
           return;
         }
 
-        var normQ = normalizeBibleText(q);
+        var normQ = normalizeSearchText(q);
         if (normQ.length < 3) {
           box.innerHTML = '<div class="text-muted small p-2">Digite ao menos 3 letras ou uma referência (ex: Jo 3:16).</div>';
           return;
@@ -982,7 +1095,7 @@
           for (var c = 0; c < chaps.length && matches.length < 40; c++) {
             var vs = chaps[c] || [];
             for (var v = 0; v < vs.length && matches.length < 40; v++) {
-              if (normalizeBibleText(vs[v]).indexOf(normQ) !== -1) {
+              if (normalizeSearchText(vs[v]).indexOf(normQ) !== -1) {
                 matches.push({ b: b, c: c, v: v, text: vs[v], book: base[b].name });
               }
             }
@@ -992,10 +1105,10 @@
           box.innerHTML = '<div class="text-muted small p-2">Nenhum versículo encontrado na versão ' + ver.toUpperCase() + '.</div>';
           return;
         }
+        var bFrag = document.createDocumentFragment();
         matches.forEach(function(m) {
           var row = document.createElement('div');
-          row.className = 'd-flex justify-content-between align-items-center p-2 mb-1 rounded';
-          row.style.background = '#262c3a';
+          row.className = 'rm-row-item';
           var info = document.createElement('div');
           info.className = 'flex-fill pr-2';
           info.style.cursor = 'pointer';
@@ -1013,15 +1126,17 @@
           });
           var btnAdd = document.createElement('button');
           btnAdd.type = 'button';
-          btnAdd.className = 'btn btn-sm btn-outline-success';
+          btnAdd.className = 'btn btn-sm btn-outline-success rm-touch-btn';
+          btnAdd.setAttribute('aria-label', 'Adicionar ' + d1.textContent + ' à fila');
           btnAdd.innerHTML = '<i class="fas fa-plus"></i>';
           btnAdd.addEventListener('click', function() {
             sendBibleCommand(m.b, m.c, m.v, m.v, ver, false, btnAdd);
           });
           row.appendChild(info);
           row.appendChild(btnAdd);
-          box.appendChild(row);
+          bFrag.appendChild(row);
         });
+        box.appendChild(bFrag);
       }
 
       function sendBibleCommand(bIdx, cIdx, fIdx, tIdx, ver, projectNow, feedbackBtn) {
@@ -1111,9 +1226,17 @@
         document.getElementById('rmTabLive').style.display = isLive ? 'block' : 'none';
         document.getElementById('rmTabQueue').style.display = isQueue ? 'block' : 'none';
         document.getElementById('rmTabBible').style.display = isBible ? 'block' : 'none';
-        document.getElementById('rmTabBtnLive').className = 'btn btn-sm tab-pill-btn ' + (isLive ? 'btn-primary' : 'btn-outline-secondary');
-        document.getElementById('rmTabBtnQueue').className = 'btn btn-sm tab-pill-btn ' + (isQueue ? 'btn-primary' : 'btn-outline-secondary');
-        document.getElementById('rmTabBtnBible').className = 'btn btn-sm tab-pill-btn ' + (isBible ? 'btn-primary' : 'btn-outline-secondary');
+
+        var bLive = document.getElementById('rmTabBtnLive');
+        var bQueue = document.getElementById('rmTabBtnQueue');
+        var bBible = document.getElementById('rmTabBtnBible');
+        bLive.className = 'btn btn-sm tab-pill-btn ' + (isLive ? 'btn-primary' : 'btn-outline-light');
+        bQueue.className = 'btn btn-sm tab-pill-btn ' + (isQueue ? 'btn-primary' : 'btn-outline-light');
+        bBible.className = 'btn btn-sm tab-pill-btn ' + (isBible ? 'btn-primary' : 'btn-outline-light');
+        bLive.setAttribute('aria-selected', String(isLive));
+        bQueue.setAttribute('aria-selected', String(isQueue));
+        bBible.setAttribute('aria-selected', String(isBible));
+
         if (isQueue) fetchLibrary();
         if (isBible) ensureRemoteBibleLoaded();
       }
@@ -1147,7 +1270,10 @@
       document.getElementById('rmBibleChapter').addEventListener('change', populateRemoteBibleVerses);
       document.getElementById('rmBibleFrom').addEventListener('change', updateRemoteBiblePreview);
       document.getElementById('rmBibleTo').addEventListener('change', updateRemoteBiblePreview);
-      document.getElementById('rmBibleSearchInput').addEventListener('input', runRemoteBibleSearch);
+      document.getElementById('rmBibleSearchInput').addEventListener('input', function() {
+        if (bibleSearchTimer) clearTimeout(bibleSearchTimer);
+        bibleSearchTimer = setTimeout(runRemoteBibleSearch, 180);
+      });
       document.getElementById('rmBtnBibleClearSearch').addEventListener('click', function() {
         document.getElementById('rmBibleSearchInput').value = '';
         runRemoteBibleSearch();
@@ -1181,6 +1307,18 @@
       document.getElementById('rmBtnFreeze').addEventListener('click', function() { sendCommand({ type: 'TOGGLE_FREEZE' }); });
       document.getElementById('rmBtnPadrao').addEventListener('click', function() { sendCommand({ type: 'GOTO_TELAPADRAO' }); });
 
+      document.getElementById('rmBtnFocusActiveSlide').addEventListener('click', function() {
+        var activeEl = document.querySelector('#rmSlideList .slide-list-item.active');
+        if (activeEl) activeEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      });
+
+      document.getElementById('rmBtnClearQueue').addEventListener('click', function() {
+        if (!currentState || !Array.isArray(currentState.queue) || currentState.queue.length === 0) return;
+        if (confirm('Deseja limpar toda a fila de projeção?')) {
+          sendCommand({ type: 'CLEAR_QUEUE' });
+        }
+      });
+
       // Controles da Contagem Regressiva no Celular
       function abrirModalCountdownMobile() {
         var modal = document.getElementById('rmModalCountdown');
@@ -1201,6 +1339,15 @@
       document.querySelectorAll('#rmModalCountdown [data-dismiss="modal"]').forEach(function(btn) {
         btn.addEventListener('click', fecharModalCountdownMobile);
       });
+      var modalBackdropEl = document.getElementById('rmModalCountdown');
+      if (modalBackdropEl) {
+        modalBackdropEl.addEventListener('click', function(e) {
+          if (e.target === modalBackdropEl) fecharModalCountdownMobile();
+        });
+      }
+      document.addEventListener('keydown', function(e) {
+        if (e.key === 'Escape') fecharModalCountdownMobile();
+      });
 
       var btnCd = document.getElementById('rmBtnCountdown');
       if (btnCd) {
@@ -1214,42 +1361,16 @@
         });
       }
 
-      var btnCdPause = document.getElementById('rmBtnCountdownPause');
-      if (btnCdPause) {
-        btnCdPause.addEventListener('click', function() {
-          sendCommand({ type: 'COUNTDOWN_PAUSE' });
-        });
-      }
+      document.getElementById('rmBtnCountdownPause').addEventListener('click', function() { sendCommand({ type: 'COUNTDOWN_PAUSE' }); });
+      document.getElementById('rmBtnCountdownAdd1').addEventListener('click', function() { sendCommand({ type: 'COUNTDOWN_ADJUST', delta: 60 }); });
+      document.getElementById('rmBtnCountdownSub1').addEventListener('click', function() { sendCommand({ type: 'COUNTDOWN_ADJUST', delta: -60 }); });
+      document.getElementById('rmBtnCountdownStop').addEventListener('click', function() { sendCommand({ type: 'COUNTDOWN_STOP' }); });
 
-      var btnCdAdd1 = document.getElementById('rmBtnCountdownAdd1');
-      if (btnCdAdd1) {
-        btnCdAdd1.addEventListener('click', function() {
-          sendCommand({ type: 'COUNTDOWN_ADJUST', delta: 60 });
-        });
-      }
-
-      var btnCdSub1 = document.getElementById('rmBtnCountdownSub1');
-      if (btnCdSub1) {
-        btnCdSub1.addEventListener('click', function() {
-          sendCommand({ type: 'COUNTDOWN_ADJUST', delta: -60 });
-        });
-      }
-
-      var btnCdStop = document.getElementById('rmBtnCountdownStop');
-      if (btnCdStop) {
-        btnCdStop.addEventListener('click', function() {
-          sendCommand({ type: 'COUNTDOWN_STOP' });
-        });
-      }
-
-      var btnCdSubmit = document.getElementById('rmBtnStartCountdownSubmit');
-      if (btnCdSubmit) {
-        btnCdSubmit.addEventListener('click', function() {
-          var min = parseInt(document.getElementById('rmInputCountdownMin').value, 10) || 5;
-          sendCommand({ type: 'COUNTDOWN_START', seconds: min * 60 });
-          fecharModalCountdownMobile();
-        });
-      }
+      document.getElementById('rmBtnStartCountdownSubmit').addEventListener('click', function() {
+        var min = parseInt(document.getElementById('rmInputCountdownMin').value, 10) || 5;
+        sendCommand({ type: 'COUNTDOWN_START', seconds: min * 60 });
+        fecharModalCountdownMobile();
+      });
 
       document.querySelectorAll('.btn-rm-preset').forEach(function(pBtn) {
         pBtn.addEventListener('click', function() {
@@ -1275,7 +1396,7 @@
 
       var vidSlider = document.getElementById('rmVidSlider');
       vidSlider.addEventListener('mousedown', function() { vidSlider.dataset.dragging = 'true'; });
-      vidSlider.addEventListener('touchstart', function() { vidSlider.dataset.dragging = 'true'; });
+      vidSlider.addEventListener('touchstart', function() { vidSlider.dataset.dragging = 'true'; }, { passive: true });
       vidSlider.addEventListener('input', function() {
         document.getElementById('rmVidTimeLabel').textContent = formatTime(vidSlider.value) + ' / ' + formatTime(vidSlider.max);
       });
@@ -1286,7 +1407,10 @@
       vidSlider.addEventListener('mouseup', function() { delete vidSlider.dataset.dragging; });
       vidSlider.addEventListener('touchend', function() { delete vidSlider.dataset.dragging; });
 
-      document.getElementById('rmLibSearch').addEventListener('input', renderLibrary);
+      document.getElementById('rmLibSearch').addEventListener('input', function() {
+        if (libSearchTimer) clearTimeout(libSearchTimer);
+        libSearchTimer = setTimeout(renderLibrary, 120);
+      });
       document.getElementById('rmBtnClearLibSearch').addEventListener('click', function() {
         document.getElementById('rmLibSearch').value = '';
         renderLibrary();
@@ -1295,7 +1419,7 @@
         btn.addEventListener('click', function() {
           activeLibCat = btn.getAttribute('data-cat') || 'all';
           document.querySelectorAll('.rm-lib-filter').forEach(function(b) {
-            b.className = 'btn rm-lib-filter flex-fill ' + (b === btn ? 'btn-primary' : 'btn-outline-secondary');
+            b.className = 'btn rm-lib-filter flex-fill ' + (b === btn ? 'btn-primary' : 'btn-outline-light');
           });
           renderLibrary();
         });
