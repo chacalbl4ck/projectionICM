@@ -7,7 +7,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
-const { execFileSync } = require('child_process');
+const { execFile } = require('child_process');
 
 const SYSTEM_VERSION = '3.0';
 const GITHUB_OWNER = 'chacalbl4ck';
@@ -29,12 +29,21 @@ function decryptEmbeddedToken() {
     return plain.trim();
 }
 
+function classifyDatabaseKey(relPath) {
+    const clean = String(relPath || '').replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase();
+    if (clean === 'data/coletanea.db') return 'coletanea';
+    if (clean === 'data/cias.db' || /^data\/cias_part\d+\.db$/.test(clean)) return 'cias_animada';
+    if (clean === 'data/cias_sem_animacao.db') return 'cias_sem_animacao';
+    if (/^data\/user_\d+\.db$/.test(clean)) return 'user';
+    return null;
+}
+
 function isPreservedUpdatePath(relPath) {
     const clean = String(relPath || '').replace(/\\/g, '/').replace(/^\/+/, '');
     if (!clean || clean.includes('..')) return true;
     const lower = clean.toLowerCase();
     if (lower === 'data/data.json') return true;
-    if (lower === 'data/cias.db' || /^data\/user_\d+\.db$/.test(lower)) return true;
+    if (lower === 'data/cias.db' || /^data\/cias_part\d+\.db$/.test(lower) || lower === 'data/cias_sem_animacao.db' || /^data\/user_\d+\.db$/.test(lower)) return true;
     if (lower === 'projecao_icm_log.txt') return true;
     if (lower === '.update_version.json') return true;
     if (lower === 'server_settings.json') return true;
@@ -42,6 +51,26 @@ function isPreservedUpdatePath(relPath) {
     if (lower === '.active_port' || lower === '.bundle_version') return true;
     if (lower.startsWith('.git/') || lower === '.git') return true;
     return false;
+}
+
+function shouldProcessUpdateEntryNode(relPath, opts) {
+    if (!opts) return !isPreservedUpdatePath(relPath);
+    const clean = String(relPath || '').replace(/\\/g, '/').replace(/^\/+/, '');
+    if (!clean || clean.includes('..')) return false;
+    const lower = clean.toLowerCase();
+    if (lower === 'data/data.json' || lower === 'projecao_icm_log.txt' || lower === '.update_version.json' ||
+        lower === 'server_settings.json' || lower === 'updater_config.json' || lower === '.active_port' ||
+        lower === '.bundle_version' || lower.startsWith('.git/') || lower === '.git') return false;
+    const dbKey = classifyDatabaseKey(lower);
+    if (dbKey) {
+        if (dbKey === 'coletanea') return !!opts.updateColetanea;
+        if (dbKey === 'cias_animada') return !!opts.updateCiasAnimada;
+        if (dbKey === 'cias_sem_animacao') return !!opts.updateCiasSemAnimacao;
+        if (dbKey === 'user') return !!opts.updateUserDb;
+        return false;
+    }
+    if (lower.endsWith('.db') || lower.endsWith('.db-wal') || lower.endsWith('.db-shm')) return false;
+    return opts.updateAppFiles !== false;
 }
 
 function createSystemLogger(rootDir) {
@@ -392,9 +421,14 @@ function createAppServer(options) {
                 }
             }
 
+            const cacheCtrl = (reqPath.startsWith('/fontes/') || reqPath.startsWith('/bible/'))
+                ? 'public, max-age=86400'
+                : (reqPath.startsWith('/imagens/') ? 'public, max-age=3600' : 'no-cache');
+
             res.writeHead(200, {
                 'Content-Type': contentType,
                 'Content-Length': stats.size,
+                'Cache-Control': cacheCtrl,
                 'Accept-Ranges': 'bytes'
             });
             fs.createReadStream(resolved).pipe(res);
@@ -402,24 +436,39 @@ function createAppServer(options) {
     }
 
     function runDbHelper(cmdName, payloadObj) {
-        const dbPath = path.join(rootDir, 'data', 'coletanea.db');
-        const cliScript = path.join(rootDir, 'tools', 'db_cli.py');
-        const inputStr = payloadObj ? JSON.stringify(payloadObj) : '';
-        const bins = process.platform === 'win32' ? ['python', 'python3'] : ['python3', 'python'];
-        let lastErr = null;
-        for (let i = 0; i < bins.length; i++) {
-            try {
-                const out = execFileSync(bins[i], [cliScript, cmdName, dbPath], {
-                    input: inputStr,
+        return new Promise((resolve, reject) => {
+            const dbPath = path.join(rootDir, 'data', 'coletanea.db');
+            const cliScript = path.join(rootDir, 'tools', 'db_cli.py');
+            const inputStr = payloadObj ? JSON.stringify(payloadObj) : '';
+            const bins = process.platform === 'win32' ? ['python', 'python3'] : ['python3', 'python'];
+            let idx = 0;
+
+            function tryNext(lastErr) {
+                if (idx >= bins.length) {
+                    return reject(lastErr || new Error('Python/SQLite helper indisponível em server.js'));
+                }
+                const bin = bins[idx++];
+                const child = execFile(bin, [cliScript, cmdName, dbPath], {
                     encoding: 'utf8',
                     maxBuffer: 32 * 1024 * 1024
+                }, (err, stdout) => {
+                    if (err) {
+                        if (err.code === 'ENOENT') return tryNext(err);
+                        return reject(err);
+                    }
+                    try {
+                        resolve(JSON.parse(stdout));
+                    } catch (parseErr) {
+                        reject(parseErr);
+                    }
                 });
-                return JSON.parse(out);
-            } catch (err) {
-                lastErr = err;
+                if (child.stdin) {
+                    child.stdin.write(inputStr);
+                    child.stdin.end();
+                }
             }
-        }
-        throw lastErr || new Error('Python/SQLite helper indisponível em server.js');
+            tryNext(null);
+        });
     }
 
     const server = http.createServer(async (req, res) => {
@@ -518,7 +567,7 @@ function createAppServer(options) {
                 return sendJson(res, 401, { ok: false, pinRequired: true });
             }
             try {
-                return sendJson(res, 200, runDbHelper('catalog'));
+                return sendJson(res, 200, await runDbHelper('catalog'));
             } catch (err) {
                 return sendJson(res, 500, { ok: false, error: err.message });
             }
@@ -527,7 +576,7 @@ function createAppServer(options) {
         if (pathname === '/api/db/dump' && req.method === 'GET') {
             if (!isLocalHost) return sendJson(res, 403, { ok: false, error: 'Acesso local obrigatório.' });
             try {
-                return sendJson(res, 200, runDbHelper('dump'));
+                return sendJson(res, 200, await runDbHelper('dump'));
             } catch (err) {
                 return sendJson(res, 500, { ok: false, error: err.message });
             }
@@ -541,7 +590,7 @@ function createAppServer(options) {
                 return;
             }
             try {
-                const asset = runDbHelper('asset', { hash });
+                const asset = await runDbHelper('asset', { hash });
                 if (!asset || !asset.ok || !asset.data) {
                     res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
                     res.end('Mídia não encontrada');
@@ -568,7 +617,7 @@ function createAppServer(options) {
             try {
                 const id = parseInt(parsedUrl.searchParams.get('id') || '0', 10) || 0;
                 const uid = parsedUrl.searchParams.get('uid') || '';
-                const result = runDbHelper('get_hymn', { id, uid });
+                const result = await runDbHelper('get_hymn', { id, uid });
                 return sendJson(res, result.ok ? 200 : 404, result);
             } catch (err) {
                 return sendJson(res, 500, { ok: false, error: err.message });
@@ -579,7 +628,7 @@ function createAppServer(options) {
             if (!isLocalHost) return sendJson(res, 403, { ok: false, error: 'Apenas o operador local pode alterar louvores.' });
             try {
                 const body = await readJsonBody(req, 4 * 1024 * 1024);
-                return sendJson(res, 200, runDbHelper('save_hymn', body));
+                return sendJson(res, 200, await runDbHelper('save_hymn', body));
             } catch (err) {
                 return sendJson(res, 500, { ok: false, error: err.message });
             }
@@ -589,7 +638,7 @@ function createAppServer(options) {
             if (!isLocalHost) return sendJson(res, 403, { ok: false, error: 'Apenas o operador local pode excluir louvores.' });
             try {
                 const body = await readJsonBody(req, 4096);
-                return sendJson(res, 200, runDbHelper('delete_hymn', body));
+                return sendJson(res, 200, await runDbHelper('delete_hymn', body));
             } catch (err) {
                 return sendJson(res, 500, { ok: false, error: err.message });
             }
@@ -599,7 +648,7 @@ function createAppServer(options) {
             if (!isLocalHost) return sendJson(res, 403, { ok: false, error: 'Apenas o operador local pode criar coleções.' });
             try {
                 const body = await readJsonBody(req, 65536);
-                return sendJson(res, 200, runDbHelper('create_collection', body));
+                return sendJson(res, 200, await runDbHelper('create_collection', body));
             } catch (err) {
                 return sendJson(res, 500, { ok: false, error: err.message });
             }
@@ -609,7 +658,7 @@ function createAppServer(options) {
             if (!isLocalHost) return sendJson(res, 403, { ok: false, error: 'Apenas o operador local pode excluir pastas.' });
             try {
                 const body = await readJsonBody(req, 4096);
-                return sendJson(res, 200, runDbHelper('delete_collection', body));
+                return sendJson(res, 200, await runDbHelper('delete_collection', body));
             } catch (err) {
                 return sendJson(res, 500, { ok: false, error: err.message });
             }
@@ -619,7 +668,7 @@ function createAppServer(options) {
             if (!isLocalHost) return sendJson(res, 403, { ok: false, error: 'Apenas o operador local pode renomear pastas.' });
             try {
                 const body = await readJsonBody(req, 65536);
-                return sendJson(res, 200, runDbHelper('rename_collection', body));
+                return sendJson(res, 200, await runDbHelper('rename_collection', body));
             } catch (err) {
                 return sendJson(res, 500, { ok: false, error: err.message });
             }
@@ -629,7 +678,7 @@ function createAppServer(options) {
             if (!isLocalHost) return sendJson(res, 403, { ok: false, error: 'Acesso local obrigatório.' });
             try {
                 const body = await readJsonBody(req, 8 * 1024 * 1024);
-                return sendJson(res, 200, runDbHelper('save_assets', body));
+                return sendJson(res, 200, await runDbHelper('save_assets', body));
             } catch (err) {
                 return sendJson(res, 500, { ok: false, error: err.message });
             }
@@ -659,7 +708,7 @@ function createAppServer(options) {
                 } else {
                     helperPayload = await readJsonBody(req, 192 * 1024 * 1024);
                 }
-                return sendJson(res, 200, runDbHelper('import_pptx', helperPayload));
+                return sendJson(res, 200, await runDbHelper('import_pptx', helperPayload));
             } catch (err) {
                 return sendJson(res, 500, { ok: false, error: err.message });
             } finally {
@@ -669,7 +718,39 @@ function createAppServer(options) {
             }
         }
 
-        // Verificação e aplicação de atualização pelo servidor via GitHub API (preserva data/data.json)
+        if (pathname === '/api/db/files' && req.method === 'GET') {
+            if (!isLocalHost) return sendJson(res, 403, { ok: false, error: 'Acesso local obrigatório.' });
+            try {
+                return sendJson(res, 200, await runDbHelper('list_dbs'));
+            } catch (err) {
+                return sendJson(res, 500, { ok: false, error: err.message });
+            }
+        }
+
+        if (pathname === '/api/db/merge-local' && req.method === 'POST') {
+            if (!isLocalHost) return sendJson(res, 403, { ok: false, error: 'Acesso local obrigatório.' });
+            let tmpIncFile = null;
+            try {
+                const rawBuf = await readRawBody(req, 192 * 1024 * 1024);
+                tmpIncFile = path.join(os.tmpdir(), 'icm_inc_' + crypto.randomUUID() + '.db');
+                fs.writeFileSync(tmpIncFile, rawBuf);
+                const result = await runDbHelper('merge_db', {
+                    incomingPath: tmpIncFile,
+                    target: parsedUrl.searchParams.get('target') || 'auto',
+                    fileName: parsedUrl.searchParams.get('fileName') || 'update.db',
+                    removeDeleted: parsedUrl.searchParams.get('removeDeleted') !== 'false'
+                });
+                return sendJson(res, result && result.ok ? 200 : 500, result);
+            } catch (err) {
+                return sendJson(res, 500, { ok: false, error: err.message });
+            } finally {
+                if (tmpIncFile && fs.existsSync(tmpIncFile)) {
+                    try { fs.unlinkSync(tmpIncFile); } catch (e) {}
+                }
+            }
+        }
+
+        // Verificação e aplicação de atualização pelo servidor via GitHub API (preserva edições e bancos não selecionados)
         if (pathname === '/api/update/check' && req.method === 'GET') {
             if (!isLocalHost) {
                 return sendJson(res, 403, { ok: false, error: 'Apenas o servidor local pode checar atualizações.' });
@@ -683,13 +764,19 @@ function createAppServer(options) {
                 try {
                     if (fs.existsSync(metaPath)) localSha = JSON.parse(fs.readFileSync(metaPath, 'utf8')).sha || '';
                 } catch (e) {}
+                let databases = [];
+                try {
+                    const dbl = await runDbHelper('list_dbs');
+                    if (dbl && Array.isArray(dbl.files)) databases = dbl.files;
+                } catch (e) {}
                 return sendJson(res, 200, {
                     ok: true,
                     localSha,
                     remoteSha: commit.sha || '',
                     updateAvailable: !localSha || localSha !== commit.sha,
                     message: (commit.commit && commit.commit.message) || '',
-                    date: (commit.commit && commit.commit.committer && commit.commit.committer.date) || ''
+                    date: (commit.commit && commit.commit.committer && commit.commit.committer.date) || '',
+                    databases
                 });
             } catch (err) {
                 if (sysLogger) sysLogger.error('UPDATER', 'Erro ao verificar atualizações', err.message);
@@ -701,6 +788,18 @@ function createAppServer(options) {
             if (!isLocalHost) {
                 return sendJson(res, 403, { ok: false, error: 'Apenas o servidor local pode aplicar atualizações.' });
             }
+            let opts = { updateAppFiles: true, updateColetanea: true, updateCiasAnimada: false, updateCiasSemAnimacao: false, updateUserDb: false, removeDeletedOfficial: true };
+            try {
+                const body = await readJsonBody(req, 16384);
+                if (body && typeof body === 'object') {
+                    if (typeof body.updateAppFiles === 'boolean') opts.updateAppFiles = body.updateAppFiles;
+                    if (typeof body.updateColetanea === 'boolean') opts.updateColetanea = body.updateColetanea;
+                    if (typeof body.updateCiasAnimada === 'boolean') opts.updateCiasAnimada = body.updateCiasAnimada;
+                    if (typeof body.updateCiasSemAnimacao === 'boolean') opts.updateCiasSemAnimacao = body.updateCiasSemAnimacao;
+                    if (typeof body.updateUserDb === 'boolean') opts.updateUserDb = body.updateUserDb;
+                    if (typeof body.removeDeletedOfficial === 'boolean') opts.removeDeletedOfficial = body.removeDeletedOfficial;
+                }
+            } catch (e) {}
             try {
                 const token = decryptEmbeddedToken();
                 const commitResp = await githubApiRequest('/repos/' + GITHUB_OWNER + '/' + GITHUB_REPO + '/commits/' + GITHUB_BRANCH, token);
@@ -708,21 +807,47 @@ function createAppServer(options) {
                 const remoteSha = commit.sha;
                 const treeResp = await githubApiRequest('/repos/' + GITHUB_OWNER + '/' + GITHUB_REPO + '/git/trees/' + remoteSha + '?recursive=1', token);
                 const tree = JSON.parse(treeResp.body.toString('utf8'));
-                const blobs = (tree.tree || []).filter((item) => item.type === 'blob' && !isPreservedUpdatePath(item.path));
+                const blobs = (tree.tree || []).filter((item) => item.type === 'blob' && shouldProcessUpdateEntryNode(item.path, opts));
                 let updatedCount = 0;
+                const mergeSummary = { added: 0, updated: 0, removed: 0, preserved: 0, unchanged: 0 };
                 for (let i = 0; i < blobs.length; i++) {
                     const entry = blobs[i];
                     const blobResp = await githubApiRequest('/repos/' + GITHUB_OWNER + '/' + GITHUB_REPO + '/git/blobs/' + entry.sha, token, 'application/vnd.github.raw');
                     const dest = path.resolve(rootDir, entry.path);
                     if (dest.startsWith(rootPrefix)) {
                         fs.mkdirSync(path.dirname(dest), { recursive: true });
-                        fs.writeFileSync(dest, blobResp.body);
+                        const dbKey = classifyDatabaseKey(entry.path);
+                        if (dbKey) {
+                            const tmpInc = path.join(os.tmpdir(), 'icm_gh_' + crypto.randomUUID() + '.db');
+                            fs.writeFileSync(tmpInc, blobResp.body);
+                            try {
+                                const mr = await runDbHelper('merge_db', {
+                                    incomingPath: tmpInc,
+                                    target: path.basename(dest),
+                                    fileName: path.basename(dest),
+                                    removeDeleted: opts.removeDeletedOfficial
+                                });
+                                if (mr && mr.ok) {
+                                    mergeSummary.added += mr.added || 0;
+                                    mergeSummary.updated += mr.updated || 0;
+                                    mergeSummary.removed += mr.removed || 0;
+                                    mergeSummary.preserved += mr.preserved || 0;
+                                    mergeSummary.unchanged += mr.unchanged || 0;
+                                }
+                            } finally {
+                                try { fs.unlinkSync(tmpInc); } catch (e) {}
+                            }
+                        } else {
+                            fs.writeFileSync(dest, blobResp.body);
+                        }
                         updatedCount++;
                     }
                 }
-                fs.writeFileSync(path.join(rootDir, '.update_version.json'), JSON.stringify({ sha: remoteSha, updatedAt: new Date().toISOString() }, null, 2), 'utf8');
+                if (opts.updateAppFiles) {
+                    fs.writeFileSync(path.join(rootDir, '.update_version.json'), JSON.stringify({ sha: remoteSha, updatedAt: new Date().toISOString() }, null, 2), 'utf8');
+                }
                 if (sysLogger) sysLogger.info('UPDATER', 'Atualização aplicada via server.js', updatedCount + ' arquivos, sha=' + remoteSha.slice(0, 7));
-                return sendJson(res, 200, { ok: true, updatedFiles: updatedCount, sha: remoteSha });
+                return sendJson(res, 200, { ok: true, updatedFiles: updatedCount, sha: remoteSha, mergeSummary });
             } catch (err) {
                 if (sysLogger) sysLogger.error('UPDATER', 'Erro ao aplicar atualização', err.message);
                 return sendJson(res, 500, { ok: false, error: err.message });

@@ -1267,6 +1267,148 @@ runTest('Persistência SQLite e sincronização DOM/IndexedDB para pastas e louv
   assert(viewHtmlCheck.includes('--scripture-title-vw') && viewHtmlCheck.includes('REQUEST_SLIDES'), 'view.html deve atualizar escala da referência bíblica e sincronizar prévia ao carregar');
 });
 
+// 22. Validação do Editor WYSIWYG, Repetição 4x, Centralização, Vídeos Pausados/Fade/Sem Loop e Otimizações Pentium
+console.log('\n22) Validação WYSIWYG, Repetições (BIS/2x..6x), Centralização, Vídeos e Desempenho:');
+
+runTest('Editor WYSIWYG, Contracanto e Repetições (incluindo 4x, 5x, 6x, BIS no Final)', () => {
+  const storageMod = require(path.join(root, 'js', 'modules', 'storage.js'));
+  const html4x = storageMod.construirHtmlSlideEstruturado({
+    role: 'verse',
+    rawText: 'LOUVA, MINH’ALMA,\nAO SENHOR, BENDIZE-O JÁ.',
+    annotations: [{ kind: '4x', label: '4X', lineStart: 0, lineEnd: 1, small: true }]
+  });
+  assert(html4x.includes('chaves-4x-small') && html4x.includes('data-rep="4X"'), 'Chave 4x deve gerar blockquote chaves-4x-small');
+
+  const htmlBisFinal = storageMod.construirHtmlSlideEstruturado({
+    role: 'final',
+    rawText: 'GLÓRIA A DEUS PARA SEMPRE!',
+    annotations: [{ kind: 'bis-no-final', label: 'BIS NO FINAL', lineStart: 0, lineEnd: 0, small: false }]
+  });
+  assert(htmlBisFinal.includes('chave-bis-no-final') && htmlBisFinal.includes('FINAL:'), 'BIS no Final deve gerar blockquote chave-bis-no-final');
+
+  const converted = storageMod.converterContentParaSlides(
+    '<blockquote class="chave-4x">LINHA 1\nLINHA 2\nLINHA 3</blockquote>\n\n<i><font color="#00ff00">CONTRACANTO</font></i>'
+  );
+  assert.strictEqual(converted.length, 2, 'Deve converter dois slides');
+  assert.strictEqual(converted[0].annotations[0].kind, '4x', 'converterContentParaSlides deve preservar 4x');
+  assert(converted[1].rawText.includes('#00ff00'), 'converterContentParaSlides deve preservar cor do contracanto');
+
+  const editorJs = fs.readFileSync(path.join(root, 'js', 'modules', 'hymn_editor.js'), 'utf8');
+  assert(editorJs.includes('wysiwygCanvas') && editorJs.includes('aplicarChaveWysiwyg') && editorJs.includes('wysiwyg-contracanto'), 'hymn_editor.js deve implementar editor WYSIWYG completo');
+
+  const indexHtml = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+  assert(indexHtml.includes('data-times="4x"') && indexHtml.includes('data-times="5x"') && indexHtml.includes('data-times="6x"'), 'Dropdown de repetições deve incluir 4x, 5x e 6x');
+  assert(indexHtml.includes('id="btnQuickNewHymn"') && indexHtml.includes('id="btnRemoveBrace"'), 'Interface deve oferecer + Novo Louvor e Remover Chave');
+});
+
+runTest('Centralização absoluta de slides e comportamento de vídeo (pausado, sem loop, fade in/out)', () => {
+  const viewCss = fs.readFileSync(path.join(root, 'css', 'view.css'), 'utf8');
+  assert(viewCss.includes('justify-content: center') && viewCss.includes('align-items: center'), 'view.css deve centralizar slides padrão com Flexbox');
+
+  const viewHtml = fs.readFileSync(path.join(root, 'view.html'), 'utf8');
+  assert(!viewHtml.includes('id="telaoStageVideo" playsinline loop'), 'telaoStageVideo não deve ter atributo loop');
+  assert(viewHtml.includes('animarVolumeVideo') && viewHtml.includes('pausarVideoSuave'), 'view.html deve implementar fade de áudio/vídeo');
+  assert(viewHtml.includes("el.dataset.userPaused = 'true'") && viewHtml.includes("sVid.dataset.userPaused = 'true'"), 'Vídeos da fila devem iniciar pausados ao selecionar');
+  assert(!viewHtml.includes("verseText.style.display = 'inline-block'"), 'fitTextToSlide não deve quebrar display:flex do .verse-text');
+});
+
+runTest('Otimizações de Desempenho (Sem dump no boot, Lazy Tree, Async Node, ThreadPool C#)', () => {
+  const storageJs = fs.readFileSync(path.join(root, 'js', 'modules', 'storage.js'), 'utf8');
+  assert(!storageJs.includes("fetch('/api/db/dump'"), 'warmCacheInBackground não deve baixar /api/db/dump na inicialização');
+
+  const treeJs = fs.readFileSync(path.join(root, 'js', 'modules', 'tree.js'), 'utf8');
+  assert(treeJs.includes('popularUlPasta') && treeJs.includes('TREE_SVG_ICONS'), 'tree.js deve usar renderização preguiçosa e SVGs leves sem acionar MutationObserver');
+
+  const serverJs = fs.readFileSync(path.join(root, 'server.js'), 'utf8');
+  assert(!serverJs.includes('execFileSync('), 'server.js não deve usar execFileSync bloqueante nas rotas HTTP');
+
+  const csCode = fs.readFileSync(path.join(root, 'desktop', 'ProjecaoICM.cs'), 'utf8');
+  assert(csCode.includes('ThreadPool.SetMinThreads') && csCode.includes('client.NoDelay = true'), 'ProjecaoICM.cs deve configurar MinThreads e NoDelay');
+});
+
+// 23. Validação das Correções CIAs Animadas, Updater Incremental Seletivo e Janela --app
+console.log('\n23) Validação CIAs Animadas, Updater Incremental Seletivo e Janela App:');
+runTest('CIAs animadas corrigidas (os dias estão e todos os rich slides dentro da tela)', () => {
+  const viewCss = fs.readFileSync(path.join(root, 'css', 'view.css'), 'utf8');
+  assert(viewCss.includes('translate: var(--icm-dx, 0px) var(--icm-dy, 0px)'), 'icmMotionPath deve usar deslocamento em px');
+
+  const viewHtml = fs.readFileSync(path.join(root, 'view.html'), 'utf8');
+  assert(viewHtml.includes('ajustarSlidesRichNaTela'), 'view.html deve aplicar ajuste de limites em slides rich');
+
+  const pyExe = process.platform === 'win32' ? 'python' : 'python3';
+  const pyRes = execFileSync(pyExe, [
+    '-c',
+    "import sqlite3, re, os; root=r'" + root.replace(/\\/g, '\\\\') + "'; bad=[]; " +
+    "[bad.append((dbn,hid,t,si)) for dbn in ['cias_part1.db','cias_part2.db'] for c in [sqlite3.connect(os.path.join(root,'data',dbn))] for hid,t,si,html in c.execute('SELECT h.id,h.title,s.slide_index,s.rendered_html FROM hymn_slides s JOIN hymns h ON h.id=s.hymn_id WHERE s.slide_role=?',('rich',)) for m in re.finditer(r'class=\"rich-el rich-sp([^\"]*)\" data-spid=\"([^\"]*)\" style=\"([^\"]*)\">(.*?)</div>(?=<div class=\"rich-el|<img class=\"rich-el|<div class=\"rich-lyrics-meta)',html,re.S) if re.sub(r'<[^>]+>',' ',m.group(4)).strip() and ('fadeOut' in m.group(1) or (len(re.sub(r'<[^>]+>',' ',m.group(4)).strip())>=12 and ((float(re.search(r'left:([-\\d.]+)%',m.group(3)).group(1)) + (float(re.search(r'--icm-dx:([-\\d.]+)px',m.group(3)).group(1))/19.2 if re.search(r'--icm-dx:([-\\d.]+)px',m.group(3)) else 0)) < 0 or (float(re.search(r'top:([-\\d.]+)%',m.group(3)).group(1)) + (float(re.search(r'--icm-dy:([-\\d.]+)px',m.group(3)).group(1))/10.8 if re.search(r'--icm-dy:([-\\d.]+)px',m.group(3)) else 0)) < 0)))] ; print(len(bad))"
+  ], { encoding: 'utf8' }).trim();
+  assert.strictEqual(pyRes, '0', `Esperado zero slides CIAs fora da tela ou fadeOut, obtido ${pyRes}`);
+});
+
+runTest('Updater incremental seletivo por banco, merge local e janela --app no C# e Node', () => {
+  const csCode = fs.readFileSync(path.join(root, 'desktop', 'ProjecaoICM.cs'), 'utf8');
+  assert(csCode.includes('MergeIncomingDatabaseIncremental') && csCode.includes('UpdateSelectionOptions'), 'ProjecaoICM.cs deve suportar update seletivo e incremental');
+  assert(csCode.includes('/api/db/merge-local') && csCode.includes('/api/db/files'), 'ProjecaoICM.cs deve expor /api/db/merge-local e /api/db/files');
+  assert(csCode.includes('--app=\\"" + url') || csCode.includes('"--app="'), 'ProjecaoICM.cs deve abrir painel em janela dedicada --app');
+
+  const srvCode = fs.readFileSync(path.join(root, 'server.js'), 'utf8');
+  assert(srvCode.includes('/api/db/merge-local') && srvCode.includes('shouldProcessUpdateEntryNode'), 'server.js deve suportar update seletivo e merge local');
+
+  const indexHtml = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+  assert(indexHtml.includes('id="updChkColetanea"') && indexHtml.includes('id="updChkCiasAnim"') && indexHtml.includes('id="btnRunLocalDbMerge"'), 'index.html deve oferecer seleção de bancos no updater');
+
+  const coreJs = fs.readFileSync(path.join(root, 'js', 'core.js'), 'utf8');
+  assert(coreJs.includes('#btnApplyGithubUpdate') && coreJs.includes('#btnRunLocalDbMerge'), 'core.js deve conectar os controles do updater incremental');
+});
+
+// 24. Validação de Layout Responsivo, Ícones Corrigidos, 3 Telas Padrão e Limpeza de Legado
+console.log('\n24) Validação de Layout Responsivo, Ícones, 3 Telas Padrão e Remoção de Legado:');
+runTest('Ícones FA5 válidos, árvore sem sobreposição e layout encaixado em 100vh', () => {
+  const indexHtml = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+  assert(!indexHtml.includes('fa-folder-plus'), 'index.html não deve usar fa-folder-plus ausente no FA 5.0');
+  assert(!indexHtml.includes('fa-broadcast-tower'), 'index.html não deve usar fa-broadcast-tower ausente no FA 5.0');
+  assert(!indexHtml.includes('fa-microphone-alt'), 'index.html não deve usar fa-microphone-alt ausente no FA 5.0');
+  assert(indexHtml.includes('fa-play-circle') && indexHtml.includes('fa-microphone'), 'index.html deve usar ícones FA 5.0 válidos');
+
+  const treeJs = fs.readFileSync(path.join(root, 'js', 'modules', 'tree.js'), 'utf8');
+  assert(!treeJs.includes('<i class="fas fa-folder text-info"></i>'), 'Pasta automática de Vídeos não deve duplicar ícone com fa-folder');
+  assert(!treeJs.includes('<i class="fas fa-folder text-warning"></i>'), 'Pasta automática de Imagens não deve duplicar ícone com fa-folder');
+
+  const styleCss = fs.readFileSync(path.join(root, 'css', 'style.css'), 'utf8');
+  assert(styleCss.includes('height: 100vh') && styleCss.includes('.main-workspace'), 'style.css deve ajustar workspace para 100vh sem barra de rolagem externa');
+  assert(styleCss.includes('gap: 7px'), 'style.css deve aplicar espaçamento limpo entre seta e ícone nas pastas do acervo');
+});
+
+runTest('Tela Padrão Inicial (1), Entre Louvores (4) e Final (5) independentes', () => {
+  const indexHtml = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+  assert(indexHtml.includes('id="image_1"') && indexHtml.includes('id="image_4"') && indexHtml.includes('id="image_5"'), 'Configurações > Fundo deve exibir seletores independentes 1, 4 e 5');
+  assert(indexHtml.includes('Tela Padrão (Inicial)') && indexHtml.includes('Tela Padrão (Entre Louvores)') && indexHtml.includes('Tela Padrão (Final)'), 'Rótulos das 3 telas padrão devem estar presentes');
+
+  const coreJs = fs.readFileSync(path.join(root, 'js', 'core.js'), 'utf8');
+  assert(coreJs.includes('garantirBackgroundsCompletos') && coreJs.includes('name^="imgColor_"'), 'core.js deve inicializar/migrar e escutar todos os fundos dinamicamente');
+
+  const projJs = fs.readFileSync(path.join(root, 'js', 'modules', 'projection.js'), 'utf8');
+  assert(projJs.includes('appendTelaPadraoSlide') && projJs.includes("trailingPadraoMode = (i === projecao.length - 1) ? 'final' : 'between'"), 'projection.js deve diferenciar Telas Padrão Inicial, Entre Louvores e Final');
+  assert(projJs.includes('findBackgroundEntry') && projJs.includes('if (id === 4 || id === 5)'), 'getBackgroundForSection deve suportar ids 4 e 5 com fallback para 1');
+
+  const remoteJs = fs.readFileSync(path.join(root, 'js', 'modules', 'remote.js'), 'utf8');
+  assert(remoteJs.includes("colTitle.indexOf('Tela Padrão') === 0"), 'remote.js deve reconhecer qualquer variante de Tela Padrão');
+});
+
+runTest('Remoção de arquivos e dependências antigas não utilizadas', () => {
+  const removedPaths = [
+    path.join(root, 'css', 'perfect-scrollbar.css'),
+    path.join(root, 'js', 'perfect-scrollbar.js'),
+    path.join(root, 'js', 'jquery.selection.js'),
+    path.join(root, 'GUIA_INTERNACIONALIZACAO.md'),
+    path.join(root, 'docs')
+  ];
+  removedPaths.forEach((p) => {
+    assert(!fs.existsSync(p), `Arquivo ou pasta legada deveria ter sido removida: ${path.relative(root, p)}`);
+  });
+  const csCode = fs.readFileSync(path.join(root, 'desktop', 'ProjecaoICM.cs'), 'utf8');
+  assert(!csCode.includes('perfect-scrollbar'), 'ProjecaoICM.cs não deve exigir perfect-scrollbar no --self-test');
+});
+
 console.log('\n==================================================');
 if (failures === 0) {
   console.log('✅ \x1b[32mTODOS OS TESTES PASSARAM COM SUCESSO!\x1b[0m');

@@ -17,6 +17,27 @@ function normalizarTextoBusca(texto) {
 
 var folderOpenState = {};
 var lastSearchQuery = "";
+var treeSearchTimer = null;
+
+var TREE_SVG_ICONS = {
+    song: '<svg class="tree-item-svg text-light" width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M4 1h6l4 4v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V2a1 1 0 0 1 1-1zm5.5 1.5V5H12L9.5 2.5zM5 7.5h6v1H5v-1zm0 2.5h6v1H5v-1zm0 2.5h4v1H5v-1z"/></svg>',
+    video: '<svg class="tree-item-svg text-info" width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M2 3a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V9.5l4 2.5V4l-4 2.5V4a1 1 0 0 0-1-1H2z"/></svg>',
+    image: '<svg class="tree-item-svg text-warning" width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M2 2a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V3a1 1 0 0 0-1-1H2zm1 2h10v6l-2.5-2.5-3 3L5.5 8.5 3 11V4z"/></svg>',
+    warning: '<svg class="tree-item-svg text-warning" width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M7.94 1.5a.75.75 0 0 1 .65.37l6.25 11A.75.75 0 0 1 14.19 14H1.81a.75.75 0 0 1-.65-1.13l6.25-11a.75.75 0 0 1 .53-.37zM7.25 6v3.5h1.5V6h-1.5zm0 4.75v1.5h1.5v-1.5h-1.5z"/></svg>'
+};
+
+function criarElementoItemArvore(opts) {
+    var li = document.createElement('li');
+    li.innerHTML = (TREE_SVG_ICONS[opts.iconKey] || TREE_SVG_ICONS.song) + ' <span class="tree-item-title"></span>';
+    li.querySelector('.tree-item-title').textContent = opts.label || "Sem título";
+    li.dataset.tipo = opts.tipo;
+    li.dataset.id = String(opts.index);
+    if (opts.folderId !== undefined) li.dataset.folderId = String(opts.folderId);
+    if (opts.mediaId) li.dataset.mediaId = opts.mediaId;
+    if (opts.fileName) li.dataset.fileName = opts.fileName;
+    if (opts.selected) li.classList.add('selected');
+    return li;
+}
 
 function obterChavePasta(detailsEl) {
     if (!detailsEl || !detailsEl.dataset) return null;
@@ -65,23 +86,91 @@ function criarNoPasta(titulo, itens, tipo, iconePasta, iconeItem, categoria) {
     ul.className = 'tree-list';
 
     itens.forEach((item, index) => {
-        const li = document.createElement('li');
-        var itemNome = item.name || item.title || "Sem título";
-        li.innerHTML = `<i class="fas ${iconeItem}"></i> ${itemNome}`;
-        li.dataset.tipo = tipo;
-        li.dataset.id = index;
-
-        li.addEventListener('dblclick', (e) => adicionarAProjecao(e, li, item, tipo, index));
-        li.addEventListener('click', (e) => {
-            document.querySelectorAll('#songList .selected').forEach(el => el.classList.remove('selected'));
-            li.classList.add('selected');
+        const li = criarElementoItemArvore({
+            iconKey: tipo === 'warning' ? 'warning' : 'image',
+            label: item.name || item.title || "Sem título",
+            tipo: tipo,
+            index: index
         });
-        
         ul.appendChild(li);
     });
 
     details.appendChild(ul);
     return details;
+}
+
+function popularUlPasta(details, folderId, filterTerms) {
+    if (!details) return;
+    var ul = details.querySelector('ul.tree-list');
+    if (!ul) return;
+    var pasta = (typeof dados !== 'undefined' && dados[folderId]) ? dados[folderId] : null;
+    if (!pasta) return;
+
+    var songs = pasta.songs || [];
+    var media = pasta.media || [];
+    var warnings = pasta.warnings || [];
+    var terms = Array.isArray(filterTerms) ? filterTerms : [];
+    var hasTerms = terms.length > 0;
+
+    if (!hasTerms && ul.dataset.rendered === 'full') return;
+
+    var frag = document.createDocumentFragment();
+    var matchCount = 0;
+
+    songs.forEach(function(song, index) {
+        if (hasTerms) {
+            var normTitle = normalizarTextoBusca(song.title);
+            var isMatch = terms.every(function(t) { return normTitle.includes(t); });
+            if (!isMatch) return;
+        }
+        matchCount++;
+        frag.appendChild(criarElementoItemArvore({
+            iconKey: 'song',
+            label: song.title || "Sem título",
+            tipo: "song",
+            index: index,
+            selected: (ref_selected === (folderId + "_" + index))
+        }));
+    });
+
+    media.forEach(function(item, index) {
+        if (hasTerms) {
+            var normName = normalizarTextoBusca((item.name || "") + " " + (item.fileName || ""));
+            if (!filterTerms.every(function(t) { return normName.includes(t); })) return;
+        }
+        matchCount++;
+        var isVid = (item.type === 'video' || isVideoFile(item.src || item.image || item.fileName));
+        frag.appendChild(criarElementoItemArvore({
+            iconKey: isVid ? 'video' : 'image',
+            label: item.name || "Mídia",
+            tipo: "media",
+            index: index,
+            folderId: folderId
+        }));
+    });
+
+    warnings.forEach(function(item, index) {
+        if (hasTerms) {
+            var wName = item.name || "";
+            var wTitle = (item.warning && item.warning.content) ? item.warning.content.title : (item.title || "");
+            var wBody = (item.warning && item.warning.content) ? item.warning.content.body : (item.body || "");
+            var fullWarn = normalizarTextoBusca((wName + " " + wTitle + " " + wBody).replace(/<[^>]*>/g, " "));
+            if (!filterTerms.every(function(t) { return fullWarn.includes(t); })) return;
+        }
+        matchCount++;
+        frag.appendChild(criarElementoItemArvore({
+            iconKey: 'warning',
+            label: item.name || "Aviso",
+            tipo: "warning",
+            index: index,
+            folderId: folderId
+        }));
+    });
+
+    ul.innerHTML = '';
+    ul.appendChild(frag);
+    ul.dataset.rendered = hasTerms ? 'filtered' : 'full';
+    return matchCount;
 }
 
 function criarNoPastaComMidias(titulo, songs, media, warnings, folderId) {
@@ -94,7 +183,9 @@ function criarNoPastaComMidias(titulo, songs, media, warnings, folderId) {
     var badgePrincipal = (pastaMeta && pastaMeta.isPrimary)
         ? ' <span class="badge badge-warning text-dark ml-1" style="font-size:0.65rem;">Principal</span>'
         : '';
-    summary.innerHTML = `<i class="fas fa-folder"></i> ${titulo}${badgePrincipal}`;
+    var totalItens = (songs ? songs.length : 0) + (media ? media.length : 0) + (warnings ? warnings.length : 0);
+    summary.innerHTML = `<i class="fas fa-folder"></i> <span class="folder-name-text"></span>${badgePrincipal}<span class="badge badge-secondary ml-auto folder-count-badge" style="font-size:0.68rem;">${totalItens}</span>`;
+    summary.querySelector('.folder-name-text').textContent = titulo;
     summary.dataset.tipo = "folder";
     summary.dataset.category = "song";
     summary.dataset.folderId = folderId;
@@ -107,60 +198,19 @@ function criarNoPastaComMidias(titulo, songs, media, warnings, folderId) {
 
     const ul = document.createElement('ul');
     ul.className = 'tree-list';
-
-    // 1. Músicas da pasta
-    if (songs && songs.length > 0) {
-        songs.forEach((item, index) => {
-            const li = document.createElement('li');
-            li.innerHTML = `<i class="fas fa-file-alt"></i> ${item.title || "Sem título"}`;
-            li.dataset.tipo = "song";
-            li.dataset.id = index;
-            if (ref_selected === `${folderId}_${index}`) {
-                li.classList.add('selected');
-            }
-            li.addEventListener('dblclick', (e) => adicionarAProjecao(e, li, item, 'song', index));
-            li.addEventListener('click', (e) => selecionarItemDaLista(e, li, item, 'song', index));
-            ul.appendChild(li);
-        });
-    }
-
-    // 2. Mídias (imagens / vídeos) colocadas nesta pasta
-    if (media && media.length > 0) {
-        media.forEach((item, index) => {
-            const li = document.createElement('li');
-            const isVid = (item.type === 'video' || isVideoFile(item.src || item.image || item.fileName));
-            let iconHtml = isVid ? '<i class="fas fa-file-video text-info"></i>' : '<i class="fas fa-file-image text-warning"></i>';
-            li.innerHTML = `${iconHtml} ${item.name || "Mídia"}`;
-            li.dataset.tipo = "media";
-            li.dataset.id = index;
-            li.dataset.folderId = folderId;
-            li.addEventListener('dblclick', (e) => adicionarAProjecao(e, li, item, 'media', index));
-            li.addEventListener('click', (e) => {
-                document.querySelectorAll('#songList .selected').forEach(el => el.classList.remove('selected'));
-                li.classList.add('selected');
-            });
-            ul.appendChild(li);
-        });
-    }
-
-    // 3. Avisos colocados nesta pasta
-    if (warnings && warnings.length > 0) {
-        warnings.forEach((item, index) => {
-            const li = document.createElement('li');
-            li.innerHTML = `<i class="fas fa-exclamation-triangle text-warning"></i> ${item.name || "Aviso"}`;
-            li.dataset.tipo = "warning";
-            li.dataset.id = index;
-            li.dataset.folderId = folderId;
-            li.addEventListener('dblclick', (e) => adicionarAProjecao(e, li, item, 'warning', index));
-            li.addEventListener('click', (e) => {
-                document.querySelectorAll('#songList .selected').forEach(el => el.classList.remove('selected'));
-                li.classList.add('selected');
-            });
-            ul.appendChild(li);
-        });
-    }
-
+    ul.dataset.rendered = 'none';
     details.appendChild(ul);
+
+    details.addEventListener('toggle', function() {
+        if (details.open && lastSearchQuery === '' && ul.dataset.rendered !== 'full') {
+            popularUlPasta(details, folderId, null);
+        }
+    });
+
+    if (details.open) {
+        popularUlPasta(details, folderId, null);
+    }
+
     return details;
 }
 
@@ -175,10 +225,9 @@ function renderizarArvoreNativa(dadosLouvores, listaAvisos, listaImagens) {
     detailsVideos.dataset.autoFolder = 'videos';
     detailsVideos.innerHTML = `
         <summary class="folder-auto-summary" data-tipo="folder" data-category="auto-videos">
-            <i class="fas fa-folder text-info"></i>
-            <i class="fas fa-video text-info mr-1"></i>
-            <strong>Vídeos</strong>
-            <span class="badge badge-info ml-1 badge-count-videos">${autoVideosFiles.length}</span>
+            <i class="fas fa-video text-info"></i>
+            <strong class="folder-name-text">Vídeos</strong>
+            <span class="badge badge-info badge-count-videos">${autoVideosFiles.length}</span>
             <button type="button" class="btn btn-sm btn-link text-info p-0 ml-auto btn-vincular-pasta-videos" title="Selecionar ou alterar pasta de vídeos" style="line-height:1;"><i class="fas fa-folder-open"></i></button>
         </summary>
         <ul class="tree-list" id="listaAutoVideos"></ul>
@@ -192,10 +241,9 @@ function renderizarArvoreNativa(dadosLouvores, listaAvisos, listaImagens) {
     detailsImagens.dataset.autoFolder = 'imagens';
     detailsImagens.innerHTML = `
         <summary class="folder-auto-summary" data-tipo="folder" data-category="auto-imagens">
-            <i class="fas fa-folder text-warning"></i>
-            <i class="fas fa-images text-warning mr-1"></i>
-            <strong>Imagens</strong>
-            <span class="badge badge-warning ml-1 badge-count-imagens">${autoImagensFiles.length}</span>
+            <i class="fas fa-images text-warning"></i>
+            <strong class="folder-name-text">Imagens</strong>
+            <span class="badge badge-warning badge-count-imagens">${autoImagensFiles.length}</span>
             <button type="button" class="btn btn-sm btn-link text-warning p-0 ml-auto btn-vincular-pasta-imagens" title="Selecionar ou alterar pasta de imagens" style="line-height:1;"><i class="fas fa-folder-open"></i></button>
         </summary>
         <ul class="tree-list" id="listaAutoImagens"></ul>
@@ -235,6 +283,47 @@ function renderizarArvoreNativa(dadosLouvores, listaAvisos, listaImagens) {
     }
     if (typeof window.notificarCatalogoRemoto === 'function') {
         window.notificarCatalogoRemoto();
+    }
+
+    // Delegação única de eventos em #songList (evita milhares de closures na memória)
+    if (!container._treeEventsBound) {
+        container._treeEventsBound = true;
+        function resolverPayloadItemLi(li) {
+            var tipo = li.dataset.tipo;
+            var idx = parseInt(li.dataset.id, 10);
+            var det = li.closest('details');
+            var folderId = (li.dataset.folderId !== undefined)
+                ? parseInt(li.dataset.folderId, 10)
+                : (det && det.dataset.folderId !== undefined ? parseInt(det.dataset.folderId, 10) : -1);
+            var item = null;
+            if (tipo === 'song' && folderId >= 0 && dados[folderId] && dados[folderId].songs) item = dados[folderId].songs[idx];
+            else if (tipo === 'media' && folderId >= 0 && dados[folderId] && dados[folderId].media) item = dados[folderId].media[idx];
+            else if (tipo === 'warning') {
+                item = (folderId >= 0 && dados[folderId] && dados[folderId].warnings) ? dados[folderId].warnings[idx] : (avisos ? avisos[idx] : null);
+            } else if (tipo === 'image') item = imagens ? imagens[idx] : null;
+            else if (tipo === 'auto-video') item = (typeof autoVideosFiles !== 'undefined') ? autoVideosFiles[idx] : null;
+            else if (tipo === 'auto-image') item = (typeof autoImagensFiles !== 'undefined') ? autoImagensFiles[idx] : null;
+            return { tipo: tipo, idx: idx, item: item };
+        }
+        container.addEventListener('click', function(e) {
+            var li = e.target && e.target.closest ? e.target.closest('ul.tree-list > li[data-tipo]') : null;
+            if (!li) return;
+            var info = resolverPayloadItemLi(li);
+            if (!info.item) return;
+            if (info.tipo === 'song' || info.tipo === 'auto-video' || info.tipo === 'auto-image') {
+                selecionarItemDaLista(e, li, info.item, info.tipo, info.idx);
+            } else {
+                document.querySelectorAll('#songList .selected').forEach(function(el) { el.classList.remove('selected'); });
+                li.classList.add('selected');
+            }
+        });
+        container.addEventListener('dblclick', function(e) {
+            var li = e.target && e.target.closest ? e.target.closest('ul.tree-list > li[data-tipo]') : null;
+            if (!li) return;
+            var info = resolverPayloadItemLi(li);
+            if (!info.item) return;
+            adicionarAProjecao(e, li, info.item, info.tipo, info.idx);
+        });
     }
 
     $('#listaDePastas a').off('click').on('click', async function(e) {
@@ -285,6 +374,7 @@ function renderizarArvoreNativa(dadosLouvores, listaAvisos, listaImagens) {
         var detailsEl = document.querySelector(`details[data-folder-id="${pastaSelecionada}"]`);
         if (detailsEl) {
             detailsEl.open = true;
+            popularUlPasta(detailsEl, pastaSelecionada, null);
             var novoLi = detailsEl.querySelector(`li[data-id="${lastAdded}"][data-tipo="song"]`);
             if (novoLi) {
                 document.querySelectorAll('#songList .selected').forEach(el => el.classList.remove('selected'));
@@ -424,18 +514,32 @@ function selecionarItemDaLista(e, elementoLi, item, tipo, itemId) {
 function executarFiltroArvore(ajustarAberturaPastas) {
     var rawQuery = $('#treesearch').val() || "";
     var normQuery = normalizarTextoBusca(rawQuery);
+    var clearBtn = document.getElementById('btnClearTreeSearch');
+    if (clearBtn) clearBtn.style.display = rawQuery.trim() ? 'inline-block' : 'none';
 
     if (normQuery === "") {
-        $("#songList details").show();
-        $("#songList li").show();
-        if (ajustarAberturaPastas) {
-            $("#songList details").each(function() {
-                this.open = false;
-                var ch = obterChavePasta(this);
-                if (ch) folderOpenState[ch] = false;
-            });
-        }
         lastSearchQuery = "";
+        $("#songList details").each(function() {
+            var det = this;
+            $(det).show();
+            var fIdRaw = det.dataset ? det.dataset.folderId : undefined;
+            if (ajustarAberturaPastas) {
+                det.open = false;
+                var ch = obterChavePasta(det);
+                if (ch) folderOpenState[ch] = false;
+            }
+            if (fIdRaw !== undefined) {
+                var ul = det.querySelector('ul.tree-list');
+                if (det.open) {
+                    popularUlPasta(det, parseInt(fIdRaw, 10), null);
+                } else if (ul && ul.dataset.rendered !== 'none') {
+                    ul.innerHTML = '';
+                    ul.dataset.rendered = 'none';
+                }
+            } else {
+                $(det).find('li').show();
+            }
+        });
         return;
     }
 
@@ -445,8 +549,28 @@ function executarFiltroArvore(ajustarAberturaPastas) {
         var detailsEl = $(this);
         var domDetails = this;
         var folderId = detailsEl.data('folderId') !== undefined ? detailsEl.data('folderId') : detailsEl.attr('data-folder-id');
-        var hasVisibleItems = false;
 
+        if (folderId !== undefined && dados[folderId]) {
+            var matchesCount = popularUlPasta(domDetails, parseInt(folderId, 10), terms);
+            if (matchesCount > 0) {
+                detailsEl.show();
+                if (ajustarAberturaPastas) {
+                    domDetails.open = true;
+                    var chOpen = obterChavePasta(domDetails);
+                    if (chOpen) folderOpenState[chOpen] = true;
+                }
+            } else {
+                detailsEl.hide();
+                if (ajustarAberturaPastas) {
+                    domDetails.open = false;
+                    var chClose = obterChavePasta(domDetails);
+                    if (chClose) folderOpenState[chClose] = false;
+                }
+            }
+            return;
+        }
+
+        var hasVisibleItems = false;
         detailsEl.find('li').each(function() {
             var li = $(this);
             var tipo = li.data('tipo') || li.attr('data-tipo');
@@ -457,15 +581,7 @@ function executarFiltroArvore(ajustarAberturaPastas) {
             var id = parseInt(li.data('id') !== undefined ? li.data('id') : li.attr('data-id'));
             var isMatch = false;
 
-            if (tipo === 'song' && folderId !== undefined && dados[folderId] && dados[folderId].songs && dados[folderId].songs[id]) {
-                var song = dados[folderId].songs[id];
-                var normTitle = normalizarTextoBusca(song.title);
-                isMatch = terms.every(function(t) { return normTitle.includes(t); });
-            } else if (tipo === 'media' && folderId !== undefined && dados[folderId] && dados[folderId].media && dados[folderId].media[id]) {
-                var media = dados[folderId].media[id];
-                var normName = normalizarTextoBusca((media.name || "") + " " + (media.fileName || ""));
-                isMatch = terms.every(function(t) { return normName.includes(t); });
-            } else if (tipo === 'auto-video' && autoVideosFiles[id]) {
+            if (tipo === 'auto-video' && autoVideosFiles[id]) {
                 var v = autoVideosFiles[id];
                 var fullV = normalizarTextoBusca((v.name || "") + " " + (v.fileName || ""));
                 isMatch = terms.every(function(t) { return fullV.includes(t); });
@@ -474,7 +590,7 @@ function executarFiltroArvore(ajustarAberturaPastas) {
                 var fullIm = normalizarTextoBusca((im.name || "") + " " + (im.fileName || ""));
                 isMatch = terms.every(function(t) { return fullIm.includes(t); });
             } else if (tipo === 'warning') {
-                var aviso = (folderId !== undefined && dados[folderId] && dados[folderId].warnings && dados[folderId].warnings[id]) ? dados[folderId].warnings[id] : (avisos && avisos[id] ? avisos[id] : null);
+                var aviso = (avisos && avisos[id] ? avisos[id] : null);
                 if (aviso) {
                     var wName = aviso.name || "";
                     var wTitle = (aviso.warning && aviso.warning.content) ? aviso.warning.content.title : (aviso.title || "");
@@ -500,15 +616,15 @@ function executarFiltroArvore(ajustarAberturaPastas) {
             detailsEl.show();
             if (ajustarAberturaPastas) {
                 domDetails.open = true;
-                var chOpen = obterChavePasta(domDetails);
-                if (chOpen) folderOpenState[chOpen] = true;
+                var chOpen2 = obterChavePasta(domDetails);
+                if (chOpen2) folderOpenState[chOpen2] = true;
             }
         } else {
             detailsEl.hide();
             if (ajustarAberturaPastas) {
                 domDetails.open = false;
-                var chClose = obterChavePasta(domDetails);
-                if (chClose) folderOpenState[chClose] = false;
+                var chClose2 = obterChavePasta(domDetails);
+                if (chClose2) folderOpenState[chClose2] = false;
             }
         }
     });
@@ -523,11 +639,18 @@ window.filtrarArvoreSemReabrir = function() {
 // BUSCA AVANÇADA FULL-TEXT (TÍTULO + LETRA/ESTROFES)
 // ==========================================
 $(document).ready(function() {
-    $("#treesearch").off("input keyup").on("input", function() {
-        var normQuery = normalizarTextoBusca($(this).val() || "");
-        if (normQuery !== lastSearchQuery) {
-            executarFiltroArvore(true);
-        }
+    $("#treesearch").off("input keyup").on("input", function(e) {
+        var val = $(this).val() || "";
+        clearTimeout(treeSearchTimer);
+        treeSearchTimer = setTimeout(function() {
+            var normQuery = normalizarTextoBusca(val);
+            if (normQuery !== lastSearchQuery) {
+                executarFiltroArvore(true);
+            }
+        }, val.trim() === "" ? 0 : 120);
+    });
+    $(document).off('click', '#btnClearTreeSearch').on('click', '#btnClearTreeSearch', function() {
+        $('#treesearch').val('').trigger('input').focus();
     });
 
     // Funções de Exclusão de Itens e Pastas

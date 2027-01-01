@@ -155,7 +155,33 @@
     .lower-third-text blockquote.chaves-bis-no-final {
       max-width: calc(100% - 210px);
     }
-    .lower-third-text blockquote[class*="chave"]:after {
+    .lower-third-text blockquote.chave-custom::before {
+      content: '';
+      position: absolute;
+      left: calc(100% + 2px);
+      top: 2px;
+      bottom: 2px;
+      width: 14px;
+      border-top: 3px solid #ffffff;
+      border-bottom: 3px solid #ffffff;
+      border-right: 3px solid #ffffff;
+      border-radius: 0 10px 10px 0;
+    }
+    .lower-third-text blockquote.chave-custom::after {
+      content: attr(data-rep);
+      position: absolute;
+      left: calc(100% + 22px);
+      top: 50%;
+      transform: translateY(-50%);
+      color: #fbbf24;
+      font-style: italic;
+      font-weight: 800;
+      font-size: 0.72em;
+      white-space: nowrap;
+      width: auto;
+      background-image: none;
+    }
+    .lower-third-text blockquote[class*="chave"]:not(.chave-custom):after {
       content: '';
       position: absolute;
       left: 100%;

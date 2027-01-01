@@ -18,11 +18,51 @@
   font-size: 76.8px;
 }
 
+/* Garante centralização absoluta vertical e horizontal no palco 1920x1080 sem interferência de scrollHeight oculto do Reveal */
+.reveal .slides > section:not(.rich-cia-section):not(.warning-section):not([data-media-slide="true"]) {
+  top: 0 !important;
+  left: 0 !important;
+  width: 1920px !important;
+  height: 1080px !important;
+  padding: 135px 80px 85px 80px !important;
+  margin: 0 !important;
+  box-sizing: border-box !important;
+}
+
+.reveal .slides > section.present:not(.rich-cia-section):not(.warning-section):not([data-media-slide="true"]) {
+  display: flex !important;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+
+.reveal .slides > section.warning-section {
+  top: 0 !important;
+  left: 0 !important;
+  width: 1920px !important;
+  height: 1080px !important;
+  padding: 0 !important;
+  margin: 0 !important;
+}
+
+.reveal .verse-container {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+}
+
 .reveal .verse-text {
   display: flex;
   flex-direction: column;
   align-items: center;
+  justify-content: center;
+  text-align: center;
   line-height: 1.25;
+  max-width: 100%;
 }
 
 .reveal .lyric-plain-block {
@@ -40,11 +80,12 @@
   display: inline-block;
   position: relative;
   width: auto;
-  margin: 0 auto;
+  margin: 0 auto !important;
   padding: 0 18px 0 0;
   font-style: normal;
   background: none;
   box-shadow: none;
+  text-align: center;
 }
 
 /* Chaves flexíveis geradas pelo banco estruturado (ex: [H], [M], BIS, 2X..6X personalizados) */
@@ -84,14 +125,14 @@ blockquote.chaves-bis:after {
     left: 100%; 
     top: 0; 
     bottom: 0; 
-    width: 384px;
+    width: 150px;
     background-image: url('../imagens/chaves-bis.png');
     background-repeat: no-repeat;
     background-size: auto 100%;
+    pointer-events: none;
 }
 blockquote.chave-bis-small,
 blockquote.chaves-bis-small {
-  margin: 0;
 }
 blockquote.chave-bis-small:after,
 blockquote.chaves-bis-small:after {
@@ -100,14 +141,14 @@ blockquote.chaves-bis-small:after {
     left: 100%; 
     top: 0; 
     bottom: 0; 
-    width: 384px;
+    width: 150px;
     background-image: url('../imagens/chaves-bis-small.png');
     background-repeat: no-repeat;
     background-size: auto 100%;
+    pointer-events: none;
 }
 blockquote.chave-bis-no-final,
 blockquote.chaves-bis-no-final {
-  margin: 0 192px 0 0;
 }
 blockquote.chave-bis-no-final:after,
 blockquote.chaves-bis-no-final:after {
@@ -116,14 +157,14 @@ blockquote.chaves-bis-no-final:after {
     left: 100%; 
     top: 0; 
     bottom: 0; 
-    width: 384px;
+    width: 210px;
     background-image: url('../imagens/chaves-bis-no-final.png');
     background-repeat: no-repeat;
     background-size: auto 100%;
+    pointer-events: none;
 }
 blockquote.chave-2x,
 blockquote.chaves-2x {
-  margin: 0; 
 }
 blockquote.chave-2x:after,
 blockquote.chaves-2x:after {
@@ -132,14 +173,14 @@ blockquote.chaves-2x:after {
     left: 100%; 
     top: 0; 
     bottom: 0; 
-    width: 384px;
+    width: 150px;
     background-image: url('../imagens/chaves-2x.png');
     background-repeat: no-repeat;
     background-size: auto 100%;
+    pointer-events: none;
 }
 blockquote.chave-3x,
 blockquote.chaves-3x {
-  margin: 0; 
 }
 blockquote.chave-3x:after,
 blockquote.chaves-3x:after {
@@ -148,14 +189,14 @@ blockquote.chaves-3x:after {
     left: 100%; 
     top: 0; 
     bottom: 0; 
-    width: 384px;
+    width: 150px;
     background-image: url('../imagens/chaves-3x.png');
     background-repeat: no-repeat;
     background-size: auto 100%;
+    pointer-events: none;
 }
 blockquote.chave-4x,
 blockquote.chaves-4x {
-  margin: 0; 
 }
 blockquote.chave-4x:after,
 blockquote.chaves-4x:after {
@@ -164,14 +205,14 @@ blockquote.chaves-4x:after {
     left: 100%; 
     top: 0; 
     bottom: 0; 
-    width: 384px;
+    width: 150px;
     background-image: url('../imagens/chaves-4x.png');
     background-repeat: no-repeat;
     background-size: auto 100%;
+    pointer-events: none;
 }
 blockquote.chave-5x,
 blockquote.chaves-5x {
-  margin: 0; 
 }
 blockquote.chave-5x:after,
 blockquote.chaves-5x:after {
@@ -180,14 +221,14 @@ blockquote.chaves-5x:after {
     left: 100%; 
     top: 0; 
     bottom: 0; 
-    width: 384px;
+    width: 150px;
     background-image: url('../imagens/chaves-5x.png');
     background-repeat: no-repeat;
     background-size: auto 100%;
+    pointer-events: none;
 }
 blockquote.chave-6x,
 blockquote.chaves-6x {
-  margin: 0; 
 }
 blockquote.chave-6x:after,
 blockquote.chaves-6x:after {
@@ -196,14 +237,14 @@ blockquote.chaves-6x:after {
     left: 100%; 
     top: 0; 
     bottom: 0; 
-    width: 384px;
+    width: 150px;
     background-image: url('../imagens/chaves-6x.png');
     background-repeat: no-repeat;
     background-size: auto 100%;
+    pointer-events: none;
 }
 blockquote.chave-2x-small,
 blockquote.chaves-2x-small {
-  margin: 0; 
 }
 blockquote.chave-2x-small:after,
 blockquote.chaves-2x-small:after {
@@ -212,31 +253,30 @@ blockquote.chaves-2x-small:after {
     left: 100%; 
     top: 0; 
     bottom: 0; 
-    width: 384px;
+    width: 150px;
     background-image: url('../imagens/chaves-2x-small.png');
     background-repeat: no-repeat;
     background-size: auto 100%;
+    pointer-events: none;
 }
 blockquote.chave-3x-small,
 blockquote.chaves-3x-small {
-  margin: 0; 
 }
 blockquote.chave-3x-small:after,
 blockquote.chaves-3x-small:after {
     content: ''; 
-    /* border: 1px dotted pink; */
     position: absolute; 
     left: 100%; 
     top: 0; 
     bottom: 0; 
-    width: 384px;
+    width: 150px;
     background-image: url('../imagens/chaves-3x-small.png');
     background-repeat: no-repeat;
     background-size: auto 100%;
+    pointer-events: none;
 }
 blockquote.chave-4x-small,
 blockquote.chaves-4x-small {
-  margin: 0; 
 }
 blockquote.chave-4x-small:after,
 blockquote.chaves-4x-small:after {
@@ -245,14 +285,14 @@ blockquote.chaves-4x-small:after {
     left: 100%; 
     top: 0; 
     bottom: 0; 
-    width: 384px;
+    width: 150px;
     background-image: url('../imagens/chaves-4x-small.png');
     background-repeat: no-repeat;
     background-size: auto 100%;
+    pointer-events: none;
 }
 blockquote.chave-5x-small,
 blockquote.chaves-5x-small {
-  margin: 0; 
 }
 blockquote.chave-5x-small:after,
 blockquote.chaves-5x-small:after {
@@ -261,14 +301,14 @@ blockquote.chaves-5x-small:after {
     left: 100%; 
     top: 0; 
     bottom: 0; 
-    width: 384px;
+    width: 150px;
     background-image: url('../imagens/chaves-5x-small.png');
     background-repeat: no-repeat;
     background-size: auto 100%;
+    pointer-events: none;
 }
 blockquote.chave-6x-small,
 blockquote.chaves-6x-small {
-  margin: 0; 
 }
 blockquote.chave-6x-small:after,
 blockquote.chaves-6x-small:after {
@@ -277,10 +317,11 @@ blockquote.chaves-6x-small:after {
     left: 100%; 
     top: 0; 
     bottom: 0; 
-    width: 384px;
+    width: 150px;
     background-image: url('../imagens/chaves-6x-small.png');
     background-repeat: no-repeat;
     background-size: auto 100%;
+    pointer-events: none;
 }
 
 /*********************************************
@@ -815,4 +856,4 @@ html.scriptures p{
 @keyframes icmZoomIn { from { opacity: 0; scale: 0.35; } to { opacity: 1; scale: 1; } }
 @keyframes icmSpin { from { rotate: 0deg; } to { rotate: 360deg; } }
 @keyframes icmPulse { 0%, 100% { scale: 1; } 50% { scale: 1.08; } }
-@keyframes icmMotionPath { from { translate: 0 0; } to { translate: var(--icm-dx, 0%) var(--icm-dy, 0%); } }
+@keyframes icmMotionPath { from { translate: 0px 0px; } to { translate: var(--icm-dx, 0px) var(--icm-dy, 0px); } }

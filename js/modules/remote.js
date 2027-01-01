@@ -404,7 +404,7 @@
                     colBody = stripHtmlToPlain(cells[1].innerHTML);
                 }
 
-                var isTelaPadrao = (colTitle === 'Tela Padrão' && !colBody);
+                var isTelaPadrao = (colTitle.indexOf('Tela Padrão') === 0 && !colBody);
                 var vidTelemetry = null;
                 if (isVideo) {
                     var slider = row.querySelector('.vid-progress-slider');
@@ -626,8 +626,9 @@
     }
     window.notificarEstadoRemoto = notificarEstadoRemoto;
 
-    function notificarCatalogoRemoto() {
+    function notificarCatalogoRemoto(forcar) {
         if (!isHttpServerMode()) return;
+        if (!forcar && (!wifiInfo || (wifiInfo.remotesCount || 0) <= 0)) return;
         if (pendingLibraryTimer) clearTimeout(pendingLibraryTimer);
         pendingLibraryTimer = setTimeout(function() {
             pendingLibraryTimer = null;
@@ -759,7 +760,7 @@
                 break;
 
             case 'REQUEST_LIBRARY':
-                notificarCatalogoRemoto();
+                notificarCatalogoRemoto(true);
                 break;
         }
     }
@@ -971,10 +972,15 @@
         wifiEventSource.addEventListener('remotes', function(ev) {
             try {
                 var d = JSON.parse(ev.data);
+                var prevCount = wifiInfo.remotesCount || 0;
                 wifiInfo.remotesCount = d.count || 0;
                 if (typeof d.pinEnabled === 'boolean') wifiInfo.pinEnabled = d.pinEnabled;
                 if (d.pin) wifiInfo.pin = d.pin;
                 atualizarModalWifiUI();
+                if (prevCount === 0 && wifiInfo.remotesCount > 0) {
+                    enviarEstadoRemoto(true);
+                    notificarCatalogoRemoto(true);
+                }
             } catch (e) {
                 console.warn('Erro ao processar evento remotes SSE:', e);
             }

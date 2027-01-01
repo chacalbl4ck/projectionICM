@@ -129,11 +129,43 @@ function escaparHtmlBasico(str) {
 }
 
 function sanitizarLinhaInline(line) {
-    // Permite apenas tags litúrgicas seguras já usadas pelo projetor (<font ...>, <i>, <b>, <span>)
+    // Permite apenas tags litúrgicas seguras já usadas pelo projetor (<font ...>, <i>, <b>, <u>, <span>)
     var s = String(line || '').trim();
     if (!s) return '';
     if (/<(font|i|b|u|span)\b/i.test(s)) {
-        return s.replace(/<script[\s\S]*?<\/script>/gi, '');
+        if (typeof document !== 'undefined' && typeof document.createElement === 'function') {
+            var tmp = document.createElement('div');
+            tmp.innerHTML = s;
+            var sanitizeNode = function(node) {
+                if (node.nodeType === 3) return escaparHtmlBasico(node.nodeValue);
+                if (node.nodeType !== 1) return '';
+                var tag = node.tagName.toLowerCase();
+                var inner = '';
+                for (var ci = 0; ci < node.childNodes.length; ci++) {
+                    inner += sanitizeNode(node.childNodes[ci]);
+                }
+                if (tag === 'i' || tag === 'b' || tag === 'u' || tag === 'strong' || tag === 'em') {
+                    return '<' + tag + '>' + inner + '</' + tag + '>';
+                }
+                if (tag === 'font') {
+                    var clr = node.getAttribute('color');
+                    var safeClr = (clr && /^[#a-zA-Z0-9(),.\s]+$/.test(clr)) ? (' color="' + clr.replace(/"/g, '') + '"') : '';
+                    return '<font' + safeClr + '>' + inner + '</font>';
+                }
+                if (tag === 'span') {
+                    var st = node.getAttribute('style');
+                    var safeSt = (st && /^color\s*:\s*[#a-zA-Z0-9(),.\s]+;?$/i.test(st.trim())) ? (' style="' + st.trim().replace(/"/g, '') + '"') : '';
+                    return '<span' + safeSt + '>' + inner + '</span>';
+                }
+                return inner;
+            };
+            var out = '';
+            for (var i = 0; i < tmp.childNodes.length; i++) {
+                out += sanitizeNode(tmp.childNodes[i]);
+            }
+            return out;
+        }
+        return s.replace(/<script[\s\S]*?<\/script>/gi, '').replace(/\son\w+\s*=/gi, ' data-x=');
     }
     return escaparHtmlBasico(s);
 }
@@ -186,6 +218,8 @@ function construirHtmlSlideEstruturado(slide) {
 
             if (kind === 'h' || kind === 'm' || kind === 'custom') {
                 outParts.push('<blockquote class="chave-custom chave-voice-' + kind + '" data-rep="' + safeLbl + '">' + inner + '</blockquote>');
+            } else if (kind === 'bis-no-final') {
+                outParts.push('<blockquote class="chave-bis-no-final" data-rep="BIS NO FINAL">' + inner + '</blockquote>');
             } else if (kind === 'bis') {
                 outParts.push('<blockquote class="chave-bis' + smallSuffix + '" data-rep="BIS">' + inner + '</blockquote>');
             } else if (/^[2-6]x$/.test(kind)) {
@@ -236,12 +270,24 @@ function converterContentParaSlides(contentStr) {
             var isSmall = clsStr.indexOf('small') !== -1;
             var repM = clsStr.match(/([2-6])x/);
             if (repM) { kind = repM[1] + 'x'; lbl = repM[1] + 'X'; }
+            else if (clsStr.indexOf('bis-no-final') !== -1) { kind = 'bis-no-final'; lbl = 'BIS NO FINAL'; isSmall = false; }
             else if (clsStr.indexOf('voice-h') !== -1) { kind = 'h'; lbl = '[H]'; }
             else if (clsStr.indexOf('voice-m') !== -1) { kind = 'm'; lbl = '[M]'; }
+            else if (clsStr.indexOf('chave-custom') !== -1) {
+                var repAttr = m[0].match(/data-rep="([^"]+)"/i);
+                kind = 'custom';
+                lbl = repAttr ? repAttr[1] : 'BIS';
+            }
             anns.push({ kind: kind, label: lbl, lineStart: curLine, lineEnd: curLine + cnt - 1, small: isSmall });
             curLine += cnt;
             lastPos = bqRe.lastIndex;
         }
+
+        // Preserva tags inline (<font>, <i>, <b>) linha a linha ao converter do modo texto para slides estruturados
+        var bClean = b.replace(/<\/?blockquote[^>]*>/gi, '');
+        var linesRich = bClean.split(/<br\s*\/?>|\r?\n/i).map(function(l) { return l.trim(); }).filter(function(l) {
+            return l.replace(/<[^>]+>/g, '').trim().length > 0;
+        });
 
         var firstUp = linesPlain.length > 0 ? linesPlain[0].toUpperCase() : '';
         var role = 'verse';
@@ -254,11 +300,13 @@ function converterContentParaSlides(contentStr) {
             slideIndex: sIdx,
             role: role,
             label: label,
-            rawText: linesPlain.join('\n'),
+            rawText: (linesRich.length > 0 ? linesRich : linesPlain).join('\n'),
             renderedHtml: '',
             annotations: anns
         };
-        slideObj.renderedHtml = anns.length > 0 ? construirHtmlSlideEstruturado(slideObj) : ('<div class="verse-container"><div class="verse-text">' + b.replace(/\r?\n/g, '<br>') + '</div></div>');
+        slideObj.renderedHtml = anns.length > 0
+            ? construirHtmlSlideEstruturado(slideObj)
+            : ('<div class="verse-container"><div class="verse-text">' + (linesRich.length > 0 ? linesRich.join('<br>') : b.replace(/\r?\n/g, '<br>')) + '</div></div>');
         return slideObj;
     });
 }
@@ -397,7 +445,7 @@ const HymnDB = {
                     var data = await resp.json();
                     if (data && data.ok && Array.isArray(data.collections)) {
                         HymnDB.useSqlBackend = true;
-                        HymnDB.cacheCatalog(data.collections);
+                        setTimeout(function() { HymnDB.cacheCatalog(data.collections); }, 2500);
                         return data.collections.map(function(col) {
                             return {
                                 id: col.id, slug: col.slug, name: col.name, edition: col.edition,
@@ -636,37 +684,9 @@ const HymnDB = {
         } catch (e) {}
     },
     warmCacheInBackground: async function() {
-        if (!HymnDB.isHttpMode()) return;
-        try {
-            var db = await HymnDB.init();
-            if (!db) return;
-            var metaDone = await new Promise(function(resolve) {
-                try {
-                    var req = db.transaction("meta", "readonly").objectStore("meta").get("warm_cache_v3_2027");
-                    req.onsuccess = function() { resolve(!!(req.result && req.result.value)); };
-                    req.onerror = function() { resolve(false); };
-                } catch (e) { resolve(false); }
-            });
-            if (metaDone) return;
-            // Limpa slides legados ao atualizar para a base limpa v3 (2027)
-            await HymnDB.clearSlidesCache();
-            var resp = await fetch('/api/db/dump', { cache: 'no-store' });
-            if (!resp.ok) return;
-            var dump = await resp.json();
-            if (!dump || !dump.ok || !Array.isArray(dump.collections)) return;
-            var tx = db.transaction(["slides", "meta"], "readwrite");
-            var sStore = tx.objectStore("slides");
-            dump.collections.forEach(function(col) {
-                (col.songs || []).forEach(function(s) {
-                    if (s && s.id && Array.isArray(s.slides)) {
-                        sStore.put({ hymnId: s.id, slides: s.slides, updatedAt: Date.now() });
-                    }
-                });
-            });
-            tx.objectStore("meta").put({ key: "warm_cache_v3_2027", value: Date.now() });
-        } catch (e) {
-            console.warn("Aquecimento de cache offline do HymnDB ignorado:", e);
-        }
+        // Desativado no boot para evitar download de ~20MB (/api/db/dump) e congelamento do Chrome em máquinas lentas.
+        // Cada hino é cacheado sob demanda via ensureSongLoaded() ao ser aberto ou projetado.
+        return;
     }
 };
 

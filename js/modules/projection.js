@@ -432,8 +432,9 @@ window.addEventListener('message', function(event) {
     } catch (e) {}
 });
 
-// Monitora conectividade com a janela do telão via heartbeat (BroadcastChannel + windowView direto)
+// Monitora conectividade com a janela do telão via heartbeat (pausado quando oculto)
 setInterval(function() {
+    if (typeof document !== 'undefined' && document.hidden) return;
     if (projectionBroadcast) {
         try { projectionBroadcast.postMessage({ action: 'PING', timestamp: Date.now() }); } catch(e){}
     }
@@ -442,7 +443,7 @@ setInterval(function() {
             windowView.postMessage(JSON.stringify({ host: 'projection-html5', function: 'PING', data: Date.now() }), "*");
         } catch(e){}
     }
-    if (Date.now() - lastTelaoPong > 3000) {
+    if (Date.now() - lastTelaoPong > 5500) {
         if (windowView && windowView.closed && telaoConnected) {
             telaoConnected = false;
             atualizarStatusTelao(false);
@@ -451,7 +452,7 @@ setInterval(function() {
             atualizarStatusTelao(false);
         }
     }
-}, 1000);
+}, 2500);
 
 function atualizarStatusTelao(conectado) {
     telaoConnected = conectado;
@@ -971,164 +972,45 @@ function toggleFullScreen() {
     }
 }
 
-// Retorna atributo data-background correspondente ao tipo de slide (1: Tela Padrão, 2: Louvores, 3: Bíblia)
-function getBackgroundForSection(id) {
-    var resp = "";
-    if (typeof configuracoes !== 'undefined' && configuracoes && configuracoes.backgrounds && Array.isArray(configuracoes.backgrounds)) {
+function findBackgroundEntry(id) {
+    if (typeof configuracoes !== 'undefined' && configuracoes && Array.isArray(configuracoes.backgrounds)) {
         for (var i = 0; i < configuracoes.backgrounds.length; i++) {
-            var bg = configuracoes.backgrounds[i];
-            if (bg.id == id) {
-                if (bg.type == 1) { // Imagem / Vídeo
-                    var isVid = (bg.media_type === "video" || (typeof isVideoFile === 'function' && isVideoFile(bg.image_file)));
-                    var formatted = (typeof formatMediaUrl === 'function') ? formatMediaUrl(bg.image_file) : (bg.image_file || "");
-                    if (isVid) {
-                        return ' data-background-video="' + formatted + '" data-background-video-loop data-background-video-muted';
-                    } else if (formatted) {
-                        return ' data-background="' + formatted + '" data-background-image="' + formatted + '"';
-                    }
-                } else if (bg.type == 2) { // Cor
-                    return ' data-background="' + (bg.color || "#000000") + '"';
-                }
+            if (configuracoes.backgrounds[i] && configuracoes.backgrounds[i].id == id) {
+                return configuracoes.backgrounds[i];
             }
+        }
+        if (id === 4 || id === 5) {
+            return findBackgroundEntry(1);
+        }
+    }
+    return null;
+}
+
+// Retorna atributo data-background correspondente ao tipo de slide (1: Inicial, 4: Entre Louvores, 5: Final, 2: Louvores, 3: Bíblia)
+function getBackgroundForSection(id) {
+    var bg = findBackgroundEntry(id);
+    if (bg) {
+        if (bg.type == 1) { // Imagem / Vídeo
+            var isVid = (bg.media_type === "video" || (typeof isVideoFile === 'function' && isVideoFile(bg.image_file)));
+            var formatted = (typeof formatMediaUrl === 'function') ? formatMediaUrl(bg.image_file) : (bg.image_file || "");
+            if (isVid) {
+                return ' data-background-video="' + formatted + '" data-background-video-loop data-background-video-muted';
+            } else if (formatted) {
+                return ' data-background="' + formatted + '" data-background-image="' + formatted + '"';
+            }
+        } else if (bg.type == 2) { // Cor
+            return ' data-background="' + (bg.color || "#000000") + '"';
         }
     }
     
     // Fallbacks padrão caso ainda não inicializado
-    if (id === 1) return ' data-background="imagens/fundo.jpg"';
+    if (id === 1 || id === 4) return ' data-background="imagens/fundo.jpg"';
+    if (id === 5) return ' data-background="imagens/final.jpg"';
     if (id === 2) return '';
     if (id === 3) return ' data-background="imagens/madeira_bg.jpg"';
-    return resp;
+    return "";
 }
 window.getBackgroundForSection = getBackgroundForSection;
-
-// Salva fundos personalizados e limites estritos para backgrounds
-async function salvarFundosPersonalizados() {
-    var fundos = configuracoes.fundosPersonalizados || [];
-    
-    async function processarArquivoFundo(inputEl) {
-        if (!inputEl || !inputEl.files || !inputEl.files[0]) return null;
-        var file = inputEl.files[0];
-
-        if (!isFormatoPermitido(file.name, file.type)) {
-            alert("Formato não suportado para o fundo (" + file.name + "). Os formatos permitidos são: MP4, AVI, JPG, JPEG, PNG, GIF, WEBP.");
-            return null;
-        }
-
-        var isVid = isVideoFile(file.name) || (file.type && file.type.startsWith("video/"));
-
-        // Limitações restritas apenas para fundos contínuos do Reveal.js (10 MB e 30s)
-        if (isVid) {
-            if (file.size > 10 * 1024 * 1024) {
-                alert("O vídeo de fundo (" + file.name + ") excede o limite máximo permitido de 10 MB para planos de fundo contínuos.");
-                return null;
-            }
-            try {
-                var duracao = await new Promise((resolve) => {
-                    var vTest = document.createElement('video');
-                    var tUrl = URL.createObjectURL(file);
-                    var cleanUp = function(dur) {
-                        try { window.URL.revokeObjectURL(tUrl); } catch(e) {}
-                        vTest.onloadedmetadata = null;
-                        vTest.onerror = null;
-                        vTest.removeAttribute('src');
-                        try { vTest.load(); } catch(e) {}
-                        resolve(dur);
-                    };
-                    vTest.preload = 'metadata';
-                    vTest.onloadedmetadata = function() { cleanUp(vTest.duration); };
-                    vTest.onerror = function() { cleanUp(0); };
-                    vTest.src = tUrl;
-                });
-                if (duracao > 30) {
-                    alert("O vídeo de fundo (" + file.name + ") possui " + Math.round(duracao) + "s, excedendo o limite de 30 segundos permitido para planos de fundo.");
-                    return null;
-                }
-            } catch(e){}
-        }
-
-        var fid = "fundo_" + Date.now() + "_" + Math.floor(Math.random() * 1000);
-        if (typeof purgarCacheExcedenteSeNecessario === 'function') purgarCacheExcedenteSeNecessario();
-        var typedBlob = garantirBlobComMimeType(file, file.name);
-        rawBlobsCache[fid] = typedBlob;
-        var blobUrl = URL.createObjectURL(typedBlob);
-        mediaBlobUrls[fid] = blobUrl;
-        if (typeof registrarUsoBlob === 'function') registrarUsoBlob(fid);
-
-        try {
-            await MediaDB.init();
-            await MediaDB.save(fid, typedBlob);
-        } catch(e){}
-
-        var novoFundo = {
-            id: fid,
-            name: file.name.replace(/\.[^/.]+$/, ""),
-            fileName: file.name,
-            type: isVid ? "video" : "image",
-            src: blobUrl
-        };
-        fundos.push(novoFundo);
-        return novoFundo;
-    }
-
-    var f1 = await processarArquivoFundo(document.getElementById('inputFundoTelaPadrao'));
-    var f2 = await processarArquivoFundo(document.getElementById('inputFundoLouvores'));
-    var f3 = await processarArquivoFundo(document.getElementById('inputFundoBiblia'));
-
-    configuracoes.telaPadraoTipo = $('#selectTipoTelaPadrao').val();
-    if (f1) configuracoes.telaPadraoMidia = f1.src;
-    else if (configuracoes.telaPadraoTipo === 'imagem' || configuracoes.telaPadraoTipo === 'video') {
-        configuracoes.telaPadraoMidia = $('#selectMidiaTelaPadrao').val() || configuracoes.telaPadraoMidia;
-    }
-
-    configuracoes.louvoresTipo = $('#selectTipoLouvores').val();
-    if (f2) configuracoes.louvoresMidia = f2.src;
-    else if (configuracoes.louvoresTipo === 'imagem' || configuracoes.louvoresTipo === 'video') {
-        configuracoes.louvoresMidia = $('#selectMidiaLouvores').val() || configuracoes.louvoresMidia;
-    }
-
-    configuracoes.bibliaTipo = $('#selectTipoBiblia').val();
-    if (f3) configuracoes.bibliaMidia = f3.src;
-    else if (configuracoes.bibliaTipo === 'imagem' || configuracoes.bibliaTipo === 'video') {
-        configuracoes.bibliaMidia = $('#selectMidiaBiblia').val() || configuracoes.bibliaMidia;
-    }
-
-    configuracoes.fundosPersonalizados = fundos;
-    try { localStorage.setItem('configuracoes', JSON.stringify(configuracoes)); } catch(e){}
-
-    atualizarSelectsBackground();
-    generateLiveList();
-    $('#modalFundos').modal('hide');
-}
-
-function atualizarSelectsBackground() {
-    var fundos = configuracoes.fundosPersonalizados || [];
-    var optionsHtml = '<option value="">(Selecione uma mídia adicionada)</option>';
-    fundos.forEach(function(f) {
-        optionsHtml += '<option value="' + f.src + '">' + (f.type === 'video' ? '🎬 ' : '🖼️ ') + f.name + '</option>';
-    });
-
-    $('#selectMidiaTelaPadrao, #selectMidiaLouvores, #selectMidiaBiblia').html(optionsHtml);
-
-    if (configuracoes.telaPadraoTipo) $('#selectTipoTelaPadrao').val(configuracoes.telaPadraoTipo);
-    if (configuracoes.telaPadraoMidia) $('#selectMidiaTelaPadrao').val(configuracoes.telaPadraoMidia);
-    if (configuracoes.louvoresTipo) $('#selectTipoLouvores').val(configuracoes.louvoresTipo);
-    if (configuracoes.louvoresMidia) $('#selectMidiaLouvores').val(configuracoes.louvoresMidia);
-    if (configuracoes.bibliaTipo) $('#selectTipoBiblia').val(configuracoes.bibliaTipo);
-    if (configuracoes.bibliaMidia) $('#selectMidiaBiblia').val(configuracoes.bibliaMidia);
-
-    toggleSelectMidia($('#selectTipoTelaPadrao'), '#divMidiaTelaPadrao');
-    toggleSelectMidia($('#selectTipoLouvores'), '#divMidiaLouvores');
-    toggleSelectMidia($('#selectTipoBiblia'), '#divMidiaBiblia');
-}
-
-function toggleSelectMidia(selectEl, divSelector) {
-    var val = selectEl.val();
-    if (val === 'imagem' || val === 'video') {
-        $(divSelector).show();
-    } else {
-        $(divSelector).hide();
-    }
-}
 
 var lastTelaoVideoSyncAt = 0;
 var videoControlCmdSeq = 0;
@@ -1325,17 +1207,30 @@ if (typeof window !== 'undefined') {
 function generateLiveList(activeInfoPreset){ 
     window.slidesVersion = (window.slidesVersion || 0) + 1;
     var activeInfo = activeInfoPreset || (typeof obterInfoSlideAtivo === 'function' ? obterInfoSlideAtivo(projecaoAtiva) : null);
-    var telaPadraoPainel = '<td>Tela Padrão</td><td></td>';
     // Libera decodificadores de miniatura de vídeo antes de reconstruir a tabela
     document.querySelectorAll('#livesongs video').forEach(function(v) {
         try { v.pause(); v.removeAttribute('src'); } catch(e){}
     });
     $("#livesongs tbody").html(""); 
-    $('#livesongs tbody').append('<tr data-id="0">'+telaPadraoPainel+'</tr>');
-    viewSlides="<section"+getBackgroundForSection(1)+telaPadrao;
-    var f = 1;
+    viewSlides = "";
+    var f = 0;
+
+    function appendTelaPadraoSlide(mode) {
+        var labelMap = {
+            initial: { text: 'Tela Padrão (Inicial)', bgId: 1 },
+            between: { text: 'Tela Padrão (Entre Louvores)', bgId: 4 },
+            final: { text: 'Tela Padrão (Final)', bgId: 5 }
+        };
+        var cfg = labelMap[mode] || labelMap.initial;
+        $('#livesongs tbody').append('<tr data-id="' + f + '" data-padrao-mode="' + mode + '"><td>' + cfg.text + '</td><td></td></tr>');
+        viewSlides += "<section" + getBackgroundForSection(cfg.bgId) + telaPadrao;
+        f++;
+    }
+
+    appendTelaPadraoSlide('initial');
     
-    $.each(projecao, function(i, item) { 
+    $.each(projecao, function(i, item) {
+        var trailingPadraoMode = (i === projecao.length - 1) ? 'final' : 'between';
         if(item.type == "s"){
             if (!dados || !dados[item.folderId] || !dados[item.folderId].songs || !dados[item.folderId].songs[item.id]) {
                 console.warn("Louvor órfão ou inválido ignorado na fila de projeção:", item);
@@ -1354,9 +1249,7 @@ function generateLiveList(activeInfoPreset){
                         if (typeof reloadProjectionList === 'function') reloadProjectionList();
                     });
                 }
-                $('#livesongs tbody').append('<tr data-id="'+f+'">'+telaPadraoPainel+'</tr>');
-                f++;
-                viewSlides+="<section"+getBackgroundForSection(1)+telaPadrao;
+                appendTelaPadraoSlide(trailingPadraoMode);
                 return;
             }
 
@@ -1452,9 +1345,7 @@ function generateLiveList(activeInfoPreset){
                 viewSlides+=estrofeFormatada+"\n</section>\n";
                 f++;
             });
-            $('#livesongs tbody').append('<tr data-id="'+f+'">'+telaPadraoPainel+'</tr>');
-            f++;
-            viewSlides+="<section"+getBackgroundForSection(1)+telaPadrao;
+            appendTelaPadraoSlide(trailingPadraoMode);
         }
         
         if(item.type == "b"){
@@ -1476,9 +1367,7 @@ function generateLiveList(activeInfoPreset){
                 viewSlides+="<section"+getBackgroundForSection(3)+">\n<p>Carregando Texto Bíblico...</p>\n</section>\n";
                 f++;
             }
-            $('#livesongs tbody').append('<tr data-id="'+f+'">'+telaPadraoPainel+'</tr>');
-            f++;
-            viewSlides+="<section"+getBackgroundForSection(1)+telaPadrao; 
+            appendTelaPadraoSlide(trailingPadraoMode);
         }
         
         if(item.type == "i"){
@@ -1535,9 +1424,7 @@ function generateLiveList(activeInfoPreset){
             }
 
             f++;
-            $('#livesongs tbody').append('<tr data-id="'+f+'">'+telaPadraoPainel+'</tr>');
-            f++;
-            viewSlides+="<section"+getBackgroundForSection(1)+telaPadrao; 
+            appendTelaPadraoSlide(trailingPadraoMode);
         }
 
         if(item.type == "w"){
@@ -1549,11 +1436,9 @@ function generateLiveList(activeInfoPreset){
 
             $("#projections tbody tr[data-id='"+i+"'] td:first-child").attr("data-goto", f);
             $('#livesongs tbody').append('<tr data-id="'+f+'"><td><i class="fas fa-exclamation-triangle text-warning"></i>&nbsp;'+avisoName+'</td><td><strong>'+avisoTitle+'</strong><br>'+avisoBodyHtml+'</td></tr>');
-            viewSlides+="<section data-background=\"imagens/madeira_bg.jpg\">\n<table class=\"reveal warning-table\">\n<tr height=\"10vh\">\n<td class=\"warning-title\" width=\"80%\">"+avisoTitle+"</td>\n<td width=\"20%\"><div id=\"fancypart\" class=\"warning-logo\"><i class=\"icon-logo_bold\"></i></div></td>\n</tr>\n<tr>\n<td colspan=\"2\">\n<div style=\"display: table;\">\n<div class=\"warning-body\">"+avisoBodyHtml+"</div>\n</div>\n</td>\n</tr>\n</table>\n</section>\n";
+            viewSlides+="<section class=\"warning-section\" data-background=\"imagens/madeira_bg.jpg\">\n<table class=\"reveal warning-table\">\n<tr height=\"10vh\">\n<td class=\"warning-title\" width=\"80%\">"+avisoTitle+"</td>\n<td width=\"20%\"><div id=\"fancypart\" class=\"warning-logo\"><i class=\"icon-logo_bold\"></i></div></td>\n</tr>\n<tr>\n<td colspan=\"2\">\n<div style=\"display: table;\">\n<div class=\"warning-body\">"+avisoBodyHtml+"</div>\n</div>\n</td>\n</tr>\n</table>\n</section>\n";
             f++;
-            $('#livesongs tbody').append('<tr data-id="'+f+'">'+telaPadraoPainel+'</tr>');
-            f++;
-            viewSlides+="<section"+getBackgroundForSection(1)+telaPadrao; 
+            appendTelaPadraoSlide(trailingPadraoMode);
         }
     });
 
@@ -1724,6 +1609,35 @@ $(document).ready(function() {
     $('#btnCountdown, #alertCountdownActive').off('click').on('click', function() {
         atualizarUiCountdown();
         $('#modalCountdown').modal('show');
+    });
+
+    $('#btnClearProjectionQueue').off('click').on('click', function() {
+        if (!Array.isArray(projecao) || projecao.length === 0) return;
+        if (!confirm('Deseja limpar toda a fila de projeção?')) return;
+        projecao = [];
+        projecaoAtiva = 0;
+        reloadProjectionList();
+        if (typeof window.limparCacheMidiasInativas === 'function') {
+            window.limparCacheMidiasInativas();
+        }
+    });
+
+    $('#btnLivePrev').off('click').on('click', function() {
+        if (projecaoAtiva > 0) {
+            projecaoAtiva--;
+            mudaProjecaoAtiva();
+        }
+    });
+    $('#btnLiveNext').off('click').on('click', function() {
+        var totalSlides = $('#livesongs tbody tr').length;
+        if (projecaoAtiva < totalSlides - 1) {
+            projecaoAtiva++;
+            mudaProjecaoAtiva();
+        }
+    });
+    $('#btnLivePadrao').off('click').on('click', function() {
+        projecaoAtiva = 0;
+        mudaProjecaoAtiva();
     });
 
     $('.btn-cd-preset').off('click').on('click', function() {

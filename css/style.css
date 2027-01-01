@@ -1,7 +1,15 @@
-body{
+html, body {
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
     background-color: #262626;
-    padding-bottom: 62px;
-    /* overflow: hidden; */
+}
+
+body {
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
 }
 
 table {
@@ -18,15 +26,201 @@ td {
     cursor: pointer;
 }
 
-.flag{
-  height: 24px;
-  width: auto;
+/* Workspace principal ajustado ao viewport sem barra de rolagem externa */
+.top-main-navbar {
+    flex: 0 0 auto;
+    min-height: 44px;
+    padding-top: 4px !important;
+    padding-bottom: 4px !important;
 }
 
-.flag-sm{
-  height: 16px;
-  width: auto;
-  vertical-align: text-top;
+.main-workspace {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    padding-top: 6px;
+    padding-bottom: 6px;
+}
+
+.workspace-row {
+    flex: 1 1 auto;
+    min-height: 0;
+    margin-left: -6px;
+    margin-right: -6px;
+}
+
+.workspace-col {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    min-height: 0;
+}
+
+.workspace-col > .panel-card {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+}
+
+.workspace-col > .panel-card > .card-header {
+    flex: 0 0 auto;
+}
+
+.acervo-card-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+}
+
+.acervo-toolbar {
+    flex: 0 0 auto;
+    flex-wrap: nowrap;
+    gap: 3px;
+}
+
+.acervo-toolbar .btn {
+    padding: 0.22rem 0.42rem;
+}
+
+.center-block-tabs {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    background-color: #2e2e2e;
+    color: #e2e8f0;
+}
+
+.center-block-tabs > .tab-pane {
+    display: none;
+    flex: 1 1 auto;
+    min-height: 0;
+    flex-direction: column;
+    overflow: hidden;
+}
+
+.center-block-tabs > .tab-pane.active {
+    display: flex;
+}
+
+.edit-form-flex {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    margin-bottom: 0;
+}
+
+.edit-save-bar {
+    flex: 0 0 auto;
+    background: #262930;
+}
+
+#rawContentGroup {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+}
+
+#rawContentGroup #content {
+    flex: 1 1 auto;
+    min-height: 0;
+    resize: none;
+}
+
+.bible-content-area {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+}
+
+.bible-picker-row {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: hidden;
+}
+
+.bible-col-flex {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    min-height: 0;
+}
+
+.bible-col-flex > label {
+    flex: 0 0 auto;
+    line-height: 1.35;
+}
+
+.bible-col-right {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    min-height: 0;
+}
+
+.bible-num-row {
+    flex: 1 1 56%;
+    min-height: 0;
+}
+
+.bible-preview-row {
+    flex: 1 1 44%;
+    min-height: 0;
+}
+
+.bible-edit-content-area {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: hidden;
+}
+
+.bible-edit-layout {
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+}
+
+.bible-edit-verses-box {
+    flex: 1 1 auto;
+    min-height: 120px;
+    overflow-y: auto;
+    overflow-x: hidden;
+    background: #1f1f1f;
+    border: 1px solid #444;
+    border-radius: 4px;
+    padding: 8px;
+}
+
+.right-workspace-col .queue-panel-card {
+    flex: 1 1 auto;
+    min-height: 110px;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+}
+
+.right-workspace-col .queue-card-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-x: hidden !important;
+    overflow-y: auto !important;
+}
+
+.right-workspace-col .preview-panel-card {
+    flex: 0 0 auto;
 }
 
 /* Center the loader */
@@ -150,26 +344,6 @@ kbd {
     height: auto;
 }
 
-#songs tbody>tr:hover {
-    background-color: #2ee; /* Add a hover effect to all links, except for headers */
-}
-
-#songs tbody>tr.active {
-    background-color: #2ff; /* Add a hover effect to all links, except for headers */
-}
-
-/* #songs tr { display: block;} */
-/* #songs th { width: 22.7vw; } */
-#songs tbody td { width: 11.3vw; max-width: 11.3vw; }
-
-#songs tbody { 
-    display: block; 
-    height: 35vh; 
-    overflow-x: hidden !important;
-    overflow-y: auto !important;
-    width: 22.7vw;
-}
-
 .btn-mini{
     width: 35px;
 }
@@ -284,23 +458,26 @@ a{
 }
 
 #tree_list1{
-    height: calc(100vh - 280px);
-    min-height: 220px;
+    flex: 1 1 auto;
+    min-height: 0;
+    height: auto;
     overflow-x: hidden !important;
-    overflow-y: auto !important;    
-}
-
-.center-block-tabs{
-    background-color: #2e2e2e;
-    color: #6a98ba;   
+    overflow-y: auto !important;
 }
 
 #scrollblock{
     position: relative;
-    height: calc(100vh - 210px);
-    min-height: 240px;
+    flex: 1 1 auto;
+    min-height: 0;
+    height: auto;
     overflow-x: hidden !important;
     overflow-y: auto !important;
+}
+
+.panel-card {
+    background-color: #262930;
+    border-color: #3a3f4b;
+    color: #e2e8f0;
 }
 
 .center-block-tabs label{
@@ -313,53 +490,58 @@ a{
 
 /* Bible TAB style */
 .bibleBooks{
-    height: 50vh;
+    flex: 1 1 auto;
+    min-height: 0;
+    height: auto;
     overflow-x: hidden !important;
-    overflow-y: auto !important; 
-    cursor: pointer;     
-    -moz-user-select: none;    
-        user-select: none;      
+    overflow-y: auto !important;
+    cursor: pointer;
+    -moz-user-select: none;
+        user-select: none;
 }
 
-.bibleBooks li{
-    padding: 1px;
-    text-align: center;    
+.bibleBooks .list-group-item,
+.bibleNum .list-group-item {
+    background-color: #1f232b;
+    color: #e2e8f0;
+    border-color: #343a46;
+    padding: 4px 6px;
+    text-align: center;
+    font-size: 0.85rem;
 }
 
-.bibleBooks li:hover{
-    background-color: #212121;
+.bibleBooks li:hover,
+.bibleNum li:hover {
+    background-color: #2c323d;
+    color: #ffffff;
 }
 
-.bibleBooks li .active{
-    background-color: #210021;
+.bibleBooks li.active,
+.bibleNum li.active {
+    background-color: #007bff;
+    border-color: #007bff;
+    color: #ffffff;
+    font-weight: 600;
 }
 
 .bibleNum{
-    height: 30vh;
+    flex: 1 1 auto;
+    min-height: 0;
+    height: auto;
     overflow-x: hidden !important;
-    overflow-y: scroll; 
-    cursor: pointer; 
-    -moz-user-select: none;    
-        user-select: none       
-}
-
-.bibleNum li{
-    padding: 1px;
-    text-align: center;   
-}
-
-.bibleNum li:hover{
-    background-color: #212121;
-}
-
-.bibleNum li .active{
-    background-color: #210021;
+    overflow-y: auto;
+    cursor: pointer;
+    -moz-user-select: none;
+        user-select: none;
 }
 
 #preViewScripture{
-    height: 15vh;
+    flex: 1 1 auto;
+    min-height: 0;
+    height: auto;
     overflow-x: hidden !important;
-    overflow-y: scroll;    
+    overflow-y: auto;
+    font-size: 0.9rem;
 }
 
 .fix-text{  
@@ -620,14 +802,20 @@ input:checked + .slider:before {
 }
 
 #songList summary {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+    overflow: hidden;
     font-weight: bold;
     outline: none;
-    padding: 8px;
-    background: #343a40; /* bg-dark do bootstrap */
-    color: white;
+    padding: 7px 10px;
+    background: #343a40;
+    color: #f8f9fa;
     border-radius: 4px;
     user-select: none;
-    list-style: none; /* Oculta setas no Firefox */
+    list-style: none;
+    font-size: 0.9rem;
 }
 
 /* Oculta as setas nativas no Chrome / Safari / Edge */
@@ -637,10 +825,24 @@ input:checked + .slider:before {
 
 #songList summary::before {
     content: '►';
-    font-size: 0.8em;
-    margin-right: 8px;
+    font-size: 0.72em;
+    flex-shrink: 0;
     display: inline-block;
     transition: transform 0.2s;
+}
+
+#songList summary svg,
+#songList summary > i,
+#songList summary .badge,
+#songList summary button {
+    flex-shrink: 0;
+}
+
+.folder-name-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
 }
 
 /* Seta girando ao expandir */
@@ -650,35 +852,156 @@ input:checked + .slider:before {
 
 /* Seleção Visual para Exclusão de Pasta */
 #songList summary.selected {
-    background: #007bff; /* Azul do Bootstrap */
+    background: #007bff;
     color: white;
 }
 
 #songList ul.tree-list {
     list-style: none;
-    padding-left: 25px;
-    margin-top: 5px;
+    padding-left: 14px;
+    margin-top: 4px;
+    margin-bottom: 4px;
 }
 
 #songList ul.tree-list li {
     padding: 5px 8px;
     border-radius: 4px;
-    transition: background 0.2s;
+    transition: background 0.15s;
     user-select: none;
+    color: #e2e8f0;
+    font-size: 0.88rem;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
 }
 
 #songList ul.tree-list li:hover {
-    background: #e9ecef;
+    background: rgba(255, 255, 255, 0.1);
+    color: #ffffff;
 }
 
 /* Seleção Visual para Edição de Louvor/Aviso/Imagem */
 #songList ul.tree-list li.selected {
     background: #007bff;
-    color: white;
+    color: #ffffff;
 }
 
-#songList ul.tree-list li i {
-    margin-right: 8px;
+.tree-item-svg {
+    flex-shrink: 0;
+    margin-right: 7px;
+    opacity: 0.9;
+}
+
+.tree-item-title {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* ========================================================
+   Editor WYSIWYG de Louvores
+   ======================================================== */
+#slideEditorWrapper {
+    flex: 1 1 auto;
+    min-height: 120px;
+    height: auto;
+    overflow-y: auto;
+    border: 1px solid #3c424e;
+    border-radius: 6px;
+    background: #141923;
+    padding: 10px 14px;
+}
+
+.wysiwyg-canvas {
+    min-height: 100%;
+    outline: none;
+    color: #f8fafc;
+    font-size: 1.04rem;
+    line-height: 1.55;
+    text-align: center;
+    counter-reset: slideNum;
+}
+
+.wysiwyg-canvas:empty::before {
+    content: attr(data-placeholder);
+    color: #64748b;
+    font-style: italic;
+}
+
+.wysiwyg-slide-block {
+    position: relative;
+    padding: 10px 28px;
+    min-height: 36px;
+    border-radius: 6px;
+    counter-increment: slideNum;
+}
+
+.wysiwyg-slide-block:hover {
+    background: rgba(255, 255, 255, 0.025);
+}
+
+.wysiwyg-slide-block + .wysiwyg-slide-block {
+    margin-top: 14px;
+    padding-top: 22px;
+    border-top: 1px dashed rgba(223, 189, 104, 0.35);
+}
+
+.wysiwyg-slide-block + .wysiwyg-slide-block::before {
+    content: "Slide " counter(slideNum);
+    position: absolute;
+    top: -10px;
+    left: 50%;
+    transform: translateX(-50%);
+    background: #141923;
+    color: #dfbd68;
+    font-size: 0.7rem;
+    font-weight: 700;
+    padding: 0 8px;
+    letter-spacing: 0.5px;
+    text-transform: uppercase;
+    pointer-events: none;
+    user-select: none;
+}
+
+.wysiwyg-contracanto {
+    color: #34d399;
+    font-style: italic;
+}
+
+.wysiwyg-yellow {
+    color: #ffd700;
+    font-style: italic;
+    font-weight: 600;
+}
+
+.wysiwyg-brace {
+    display: inline-block;
+    position: relative;
+    margin: 4px auto;
+    padding: 2px 14px 2px 8px;
+    border-right: 3px solid #ffd700;
+    border-top: 2px solid rgba(255, 215, 0, 0.35);
+    border-bottom: 2px solid rgba(255, 215, 0, 0.35);
+    border-radius: 0 10px 10px 0;
+    background: rgba(255, 215, 0, 0.06);
+    text-align: center;
+}
+
+.wysiwyg-brace::after {
+    content: attr(data-rep);
+    position: absolute;
+    left: calc(100% + 8px);
+    top: 50%;
+    transform: translateY(-50%);
+    background: #ffd700;
+    color: #0f172a;
+    font-size: 0.72rem;
+    font-weight: 800;
+    padding: 1px 6px;
+    border-radius: 4px;
+    white-space: nowrap;
+    pointer-events: none;
+    user-select: none;
 }
 
 /* ========================================================
@@ -722,19 +1045,18 @@ input:checked + .slider:before {
     background-color: #000;
 }
 
-/* Barra fixa inferior centralizada (Congelar, Blackout, Contagem) */
+/* Barra inferior centralizada (Congelar, Blackout, Contagem) */
 .bottom-live-controls-bar {
-    position: fixed;
-    left: 0;
-    right: 0;
-    bottom: 0;
+    flex: 0 0 auto;
+    position: relative;
+    width: 100%;
     z-index: 1040;
     display: flex;
     align-items: center;
     justify-content: center;
     flex-wrap: wrap;
     gap: 10px;
-    padding: 8px 14px;
+    padding: 6px 14px;
     background: linear-gradient(to top, rgba(20, 22, 26, 0.98), rgba(28, 31, 36, 0.94));
     border-top: 1px solid #3c424a;
     box-shadow: 0 -4px 16px rgba(0, 0, 0, 0.45);

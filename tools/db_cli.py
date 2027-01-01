@@ -761,6 +761,188 @@ def import_pptx_payload(conn, body, primary_db_path=None):
             shutil.rmtree(rich_work_dir, ignore_errors=True)
 
 
+def _hymn_fingerprint(title, number, slides):
+    import hashlib
+    parts = [str(number or ''), str(title or ''), str(len(slides))]
+    for s in slides:
+        parts.append(
+            f"{s[0]}:{s[1] or ''}:{s[2] or ''}:{s[3] or ''}:{s[5] or '[]'}:{s[4] or ''}"
+        )
+    return hashlib.sha256('\n'.join(parts).encode('utf-8')).hexdigest()
+
+
+def merge_incoming_database_incremental(live_db_path, incoming_db_path, remove_deleted=True):
+    if not os.path.isfile(incoming_db_path):
+        return {'ok': False, 'error': 'Arquivo .db de entrada não encontrado.'}
+    if not os.path.isfile(live_db_path):
+        os.makedirs(os.path.dirname(os.path.abspath(live_db_path)), exist_ok=True)
+        shutil.copy2(incoming_db_path, live_db_path)
+        rc = sqlite3.connect(live_db_path, timeout=5.0)
+        try:
+            cnt = rc.execute("SELECT COUNT(*) FROM hymns").fetchone()[0]
+        finally:
+            rc.close()
+        return {'ok': True, 'targetFile': os.path.basename(live_db_path), 'added': cnt, 'updated': 0, 'removed': 0, 'preserved': 0, 'unchanged': 0}
+
+    conn = sqlite3.connect(live_db_path, timeout=10.0)
+    try:
+        conn.execute("PRAGMA foreign_keys = ON")
+        conn.execute("ATTACH DATABASE ? AS inc", (incoming_db_path,))
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute(
+            "INSERT OR IGNORE INTO collections (slug, name, edition, is_primary, sort_order, updated_at) "
+            "SELECT slug, name, edition, is_primary, sort_order, updated_at FROM inc.collections"
+        )
+        conn.execute(
+            "UPDATE collections SET "
+            "name = (SELECT name FROM inc.collections c2 WHERE c2.slug = collections.slug), "
+            "edition = (SELECT edition FROM inc.collections c2 WHERE c2.slug = collections.slug), "
+            "is_primary = (SELECT is_primary FROM inc.collections c2 WHERE c2.slug = collections.slug), "
+            "sort_order = (SELECT sort_order FROM inc.collections c2 WHERE c2.slug = collections.slug) "
+            "WHERE slug IN (SELECT slug FROM inc.collections)"
+        )
+
+        inc_slugs = {r[0] for r in conn.execute("SELECT slug FROM inc.collections") if r[0]}
+        main_col_by_slug = {r[1]: r[0] for r in conn.execute("SELECT id, slug FROM collections") if r[1]}
+
+        def load_snap(pfx):
+            h_rows = conn.execute(
+                f"SELECT h.id, h.collection_id, COALESCE(c.slug,''), h.uid, COALESCE(h.number,''), COALESCE(h.title,''), "
+                f"COALESCE(h.norm_title,''), h.slide_count, h.has_chorus, h.has_final, h.has_repeats, h.is_custom_edited, "
+                f"COALESCE(h.source,'system'), h.sort_order, COALESCE(h.updated_at,'') "
+                f"FROM {pfx}hymns h LEFT JOIN {pfx}collections c ON c.id = h.collection_id"
+            ).fetchall()
+            slides_map = {}
+            for s in conn.execute(
+                f"SELECT hymn_id, slide_index, COALESCE(slide_role,'verse'), COALESCE(slide_label,''), "
+                f"COALESCE(raw_text,''), COALESCE(rendered_html,''), COALESCE(annotations_json,'[]'), COALESCE(updated_at,'') "
+                f"FROM {pfx}hymn_slides ORDER BY hymn_id ASC, slide_index ASC"
+            ):
+                slides_map.setdefault(s[0], []).append(s[1:])
+            out = {}
+            for r in h_rows:
+                sls = slides_map.get(r[0], [])
+                fp = _hymn_fingerprint(r[5], r[4], sls)
+                out[r[0]] = {'row': r, 'slug': r[2], 'uid': r[3], 'slides': sls, 'fp': fp}
+            return out
+
+        live_by_id = load_snap('')
+        inc_by_id = load_snap('inc.')
+        inc_by_uid = {v['uid']: v for v in inc_by_id.values() if v['uid']}
+
+        handled_uids = set()
+        used_ids = set(live_by_id.keys())
+        max_id = max(used_ids) if used_ids else 0
+        added = updated = removed = preserved = unchanged = 0
+
+        for lid, lh in live_by_id.items():
+            r = lh['row']
+            uid = lh['uid']
+            is_protected = (int(r[11] or 0) != 0) or str(r[12] or '').lower() == 'user'
+            if is_protected:
+                handled_uids.add(uid)
+                preserved += 1
+                continue
+            if uid in inc_by_uid:
+                handled_uids.add(uid)
+                ih = inc_by_uid[uid]
+                if lh['fp'] == ih['fp'] and lh['slug'] == ih['slug']:
+                    unchanged += 1
+                    continue
+                ir = ih['row']
+                t_col = main_col_by_slug.get(ih['slug'], r[1])
+                conn.execute(
+                    "UPDATE hymns SET collection_id=?, number=?, title=?, norm_title=?, slide_count=?, "
+                    "has_chorus=?, has_final=?, has_repeats=?, source=?, sort_order=?, updated_at=? WHERE id=?",
+                    (t_col, ir[4], ir[5], ir[6], ir[7], ir[8], ir[9], ir[10], ir[12] or 'system', ir[13], ir[14], lid)
+                )
+                conn.execute("DELETE FROM hymn_slides WHERE hymn_id=?", (lid,))
+                for sl in ih['slides']:
+                    conn.execute(
+                        "INSERT INTO hymn_slides (hymn_id, slide_index, slide_role, slide_label, raw_text, rendered_html, annotations_json, updated_at) "
+                        "VALUES (?,?,?,?,?,?,?,?)",
+                        (lid, sl[0], sl[1], sl[2], sl[3], sl[4], sl[5], sl[6])
+                    )
+                updated += 1
+            elif remove_deleted and lh['slug'] in inc_slugs:
+                conn.execute("DELETE FROM hymn_slides WHERE hymn_id=?", (lid,))
+                conn.execute("DELETE FROM hymns WHERE id=?", (lid,))
+                used_ids.discard(lid)
+                removed += 1
+            else:
+                preserved += 1
+
+        any_col = next(iter(main_col_by_slug.values()), 1)
+        for ih in inc_by_id.values():
+            if ih['uid'] in handled_uids:
+                continue
+            ir = ih['row']
+            t_col = main_col_by_slug.get(ih['slug'], any_col)
+            new_id = ir[0] if (ir[0] > 0 and ir[0] not in used_ids) else (max_id + 1)
+            max_id = max(max_id, new_id)
+            used_ids.add(new_id)
+            conn.execute(
+                "INSERT INTO hymns (id, collection_id, uid, number, title, norm_title, slide_count, has_chorus, has_final, has_repeats, is_custom_edited, source, sort_order, updated_at) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,0,?,?,?)",
+                (new_id, t_col, ir[3], ir[4], ir[5], ir[6], ir[7], ir[8], ir[9], ir[10], ir[12] or 'system', ir[13], ir[14])
+            )
+            for sl in ih['slides']:
+                conn.execute(
+                    "INSERT INTO hymn_slides (hymn_id, slide_index, slide_role, slide_label, raw_text, rendered_html, annotations_json, updated_at) "
+                    "VALUES (?,?,?,?,?,?,?,?)",
+                    (new_id, sl[0], sl[1], sl[2], sl[3], sl[4], sl[5], sl[6])
+                )
+            added += 1
+
+        has_main_assets = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='media_assets'").fetchone()
+        has_inc_assets = conn.execute("SELECT 1 FROM inc.sqlite_master WHERE type='table' AND name='media_assets'").fetchone()
+        if has_main_assets and has_inc_assets:
+            conn.execute("INSERT OR IGNORE INTO media_assets (hash, mime_type, ext, data) SELECT hash, mime_type, ext, data FROM inc.media_assets")
+
+        conn.execute("INSERT OR REPLACE INTO app_meta (key, value) SELECT key, value FROM inc.app_meta")
+        conn.commit()
+        conn.execute("DETACH DATABASE inc")
+        return {
+            'ok': True,
+            'targetFile': os.path.basename(live_db_path),
+            'added': added,
+            'updated': updated,
+            'removed': removed,
+            'preserved': preserved,
+            'unchanged': unchanged
+        }
+    except Exception as ex:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        return {'ok': False, 'error': str(ex)}
+    finally:
+        conn.close()
+
+
+def list_db_files(primary_db_path):
+    data_dir = os.path.dirname(os.path.abspath(primary_db_path))
+    out = []
+    for fn in sorted(os.listdir(data_dir)):
+        if not fn.lower().endswith('.db'):
+            continue
+        fp = os.path.join(data_dir, fn)
+        if not os.path.isfile(fp):
+            continue
+        hcnt = 0
+        cnames = ''
+        try:
+            rc = sqlite3.connect(f'file:{fp}?mode=ro', uri=True, timeout=3.0)
+            hcnt = rc.execute("SELECT COUNT(*) FROM hymns").fetchone()[0]
+            cnames = ', '.join(r[0] for r in rc.execute("SELECT name FROM collections ORDER BY sort_order ASC"))
+            rc.close()
+        except Exception:
+            pass
+        out.append({'file': fn, 'sizeBytes': os.path.getsize(fp), 'hymnCount': hcnt, 'collections': cnames})
+    return out
+
+
 def main():
     if len(sys.argv) < 3:
         return 1
@@ -943,6 +1125,49 @@ def main():
             finally:
                 ac.close()
             res = {'ok': True}
+        elif cmd == 'list_dbs':
+            res = {'ok': True, 'files': list_db_files(db_path)}
+        elif cmd == 'merge_db':
+            inc_path = str(payload.get('incomingPath') or '')
+            target = str(payload.get('target') or 'auto').strip().lower()
+            fn_hint = os.path.basename(str(payload.get('fileName') or inc_path)).lower()
+            remove_del = bool(payload.get('removeDeleted', True))
+            data_dir = os.path.dirname(os.path.abspath(db_path))
+            if target in ('', 'auto'):
+                if fn_hint.startswith('cias_part2'):
+                    target = 'cias_part2.db'
+                elif fn_hint.startswith('cias_part1'):
+                    target = 'cias_part1.db'
+                elif 'sem_animacao' in fn_hint or 'sem-animacao' in fn_hint:
+                    target = 'cias_sem_animacao.db'
+                elif fn_hint.startswith('user_'):
+                    target = fn_hint
+                elif fn_hint == 'coletanea.db':
+                    target = 'coletanea.db'
+                else:
+                    tc = sqlite3.connect(inc_path, timeout=3.0)
+                    try:
+                        row = tc.execute("SELECT slug, is_primary FROM collections LIMIT 1").fetchone()
+                        slug = (row[0] or '').lower() if row else ''
+                        is_pri = int(row[1] or 0) if row else 0
+                        if is_pri == 1 or 'coletanea-2027' in slug:
+                            target = 'coletanea.db'
+                        elif 'sem-animacao' in slug:
+                            target = 'cias_sem_animacao.db'
+                        elif 'cias' in slug:
+                            target = 'cias_part1.db'
+                        else:
+                            target = 'user_1.db'
+                    finally:
+                        tc.close()
+            elif target == 'coletanea':
+                target = 'coletanea.db'
+            elif target == 'cias_sem_animacao':
+                target = 'cias_sem_animacao.db'
+            elif target == 'user':
+                target = 'user_1.db'
+            target_path = os.path.join(data_dir, os.path.basename(target))
+            res = merge_incoming_database_incremental(target_path, inc_path, remove_deleted=remove_del)
         elif cmd == 'import_pptx':
             res = import_pptx_payload(conn, payload, primary_db_path=db_path)
         else:

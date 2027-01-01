@@ -64,6 +64,8 @@ function defaultConfigurations() {
             active_theme: 1,
             backgrounds: [
                 { id: 1, type: 1, color: "#000000", image_file: "fundo.jpg", media_type: "image" },
+                { id: 4, type: 1, color: "#000000", image_file: "fundo.jpg", media_type: "image" },
+                { id: 5, type: 1, color: "#000000", image_file: "final.jpg", media_type: "image" },
                 { id: 2, type: 1, color: "#000000", image_file: "fundo.jpg", media_type: "image" },
                 { id: 3, type: 1, color: "#000000", image_file: "madeira_bg.jpg", media_type: "image" }
             ],
@@ -107,13 +109,7 @@ function defaultConfigurations() {
             }
         });
     }
-    if (!configuracoes.backgrounds || !Array.isArray(configuracoes.backgrounds) || configuracoes.backgrounds.length === 0) {
-        configuracoes.backgrounds = [
-            { id: 1, type: 1, color: "#000000", image_file: "fundo.jpg", media_type: "image" },
-            { id: 2, type: 1, color: "#000000", image_file: "fundo.jpg", media_type: "image" },
-            { id: 3, type: 1, color: "#000000", image_file: "madeira_bg.jpg", media_type: "image" }
-        ];
-    }
+    configuracoes.backgrounds = garantirBackgroundsCompletos(configuracoes.backgrounds);
     if (configuracoes.fontSize === undefined) configuracoes.fontSize = 2;
     if (configuracoes.telaPadraoTexto === undefined || configuracoes.telaPadraoTexto === 2) {
         configuracoes.telaPadraoTexto = 1;
@@ -131,7 +127,7 @@ function defaultConfigurations() {
     atualizaFontSizeText();
     changeFontSize();
 
-    // Renderiza o visual dos 3 fundos (1: Tela Padrão, 2: Louvor, 3: Bíblia)
+    // Renderiza o visual dos 5 fundos (1: Inicial, 4: Entre Louvores, 5: Final, 2: Louvor, 3: Bíblia)
     configuracoes.backgrounds.forEach(function (bg) {
         atualizarVisualFundoConfig(bg);
     });
@@ -166,16 +162,41 @@ function salvarConfiguracoesPersistentes() {
     } catch (e) {}
 }
 
-function clonarBackgrounds(bgs) {
-    return (bgs || []).map(function(b) {
+function defaultBgFileForId(id) {
+    var numId = parseInt(id, 10);
+    if (numId === 3) return 'madeira_bg.jpg';
+    if (numId === 5) return 'final.jpg';
+    return 'fundo.jpg';
+}
+
+function garantirBackgroundsCompletos(bgs) {
+    var list = Array.isArray(bgs) ? bgs.map(function(b) {
+        var bid = parseInt(b && b.id, 10);
         return {
-            id: b.id,
-            type: parseInt(b.type, 10) === 2 ? 2 : 1,
-            color: b.color || '#000000',
-            image_file: b.image_file || (b.id === 3 ? 'madeira_bg.jpg' : 'fundo.jpg'),
-            media_type: b.media_type || 'image'
+            id: isNaN(bid) ? 1 : bid,
+            type: parseInt(b && b.type, 10) === 2 ? 2 : 1,
+            color: (b && b.color) || '#000000',
+            image_file: (b && b.image_file) || defaultBgFileForId(bid),
+            media_type: (b && b.media_type) || 'image'
         };
-    });
+    }) : [];
+    var findById = function(id) {
+        for (var i = 0; i < list.length; i++) {
+            if (Number(list[i].id) === id) return list[i];
+        }
+        return null;
+    };
+    if (!findById(1)) list.push({ id: 1, type: 1, color: '#000000', image_file: 'fundo.jpg', media_type: 'image' });
+    if (!findById(2)) list.push({ id: 2, type: 1, color: '#000000', image_file: 'fundo.jpg', media_type: 'image' });
+    if (!findById(3)) list.push({ id: 3, type: 1, color: '#000000', image_file: 'madeira_bg.jpg', media_type: 'image' });
+    var bg1 = findById(1);
+    if (!findById(4)) list.push(Object.assign({}, bg1, { id: 4 }));
+    if (!findById(5)) list.push({ id: 5, type: 1, color: '#000000', image_file: 'final.jpg', media_type: 'image' });
+    return list;
+}
+
+function clonarBackgrounds(bgs) {
+    return garantirBackgroundsCompletos(bgs);
 }
 
 function obterTemaPorId(themeId) {
@@ -195,7 +216,7 @@ function atualizarInfoTemaSelecionado() {
     var infoEl = $('#themeSummaryInfo');
     if (!infoEl.length) return;
     if (isCustom && Array.isArray(theme.backgrounds)) {
-        var labels = { 1: 'Padrão', 2: 'Louvor', 3: 'Bíblia' };
+        var labels = { 1: 'Inicial', 4: 'Entre Louvores', 5: 'Final', 2: 'Louvor', 3: 'Bíblia' };
         var parts = theme.backgrounds.map(function(b) {
             var nm = labels[b.id] || ('Fundo ' + b.id);
             return nm + ': ' + (parseInt(b.type, 10) === 2 ? ('Cor ' + (b.color || '#000000')) : 'Imagem/Vídeo');
@@ -239,7 +260,7 @@ function popularSelectTemas() {
 window.popularSelectTemas = popularSelectTemas;
 
 function getBackground(id) {
-    var oldbg = { id: id, type: 1, color: "#000000", image_file: (id === 3 ? "madeira_bg.jpg" : "fundo.jpg"), media_type: "image" };
+    var oldbg = { id: id, type: 1, color: "#000000", image_file: defaultBgFileForId(id), media_type: "image" };
     if (!configuracoes.backgrounds) configuracoes.backgrounds = [];
     configuracoes.backgrounds.forEach(function (bg) { 
         if (bg.id == id) { 
@@ -257,7 +278,7 @@ function setBackground(id, tipo, cor, arquivo, media_type) {
         if (bg.id == id) { 
             bg.type = tipo;
             bg.color = cor || bg.color || "#000000";
-            bg.image_file = arquivo || bg.image_file || (id === 3 ? "madeira_bg.jpg" : "fundo.jpg");
+            bg.image_file = arquivo || bg.image_file || defaultBgFileForId(id);
             bg.media_type = media_type || (typeof isVideoFile === 'function' && isVideoFile(bg.image_file) ? "video" : "image");
             achou = true;
         } 
@@ -267,7 +288,7 @@ function setBackground(id, tipo, cor, arquivo, media_type) {
             id: id,
             type: tipo,
             color: cor || "#000000",
-            image_file: arquivo || (id === 3 ? "madeira_bg.jpg" : "fundo.jpg"),
+            image_file: arquivo || defaultBgFileForId(id),
             media_type: media_type || "image"
         });
     }
@@ -721,14 +742,25 @@ $(document).ready(function() {
     // Atalho de teclado Ctrl+S para salvar louvor
     $(document).keydown(function(e) {
         if ((e.ctrlKey || e.metaKey) && (e.key === 's' || e.key === 'S')) {
-            if ($('#edit').hasClass('active') || $('#content:focus, #title:focus').length) {
+            if ($('#edit').hasClass('active') || $('#content:focus, #title:focus, #wysiwygCanvas:focus').length) {
                 e.preventDefault();
                 $("#save").click();
             }
         }
     });
 
-    // Inserção rápida de tags de formatação litúrgica no slide ativo ou textarea
+    // Botão rápido + Novo Louvor direto na pasta ativa ou primeira pasta do usuário
+    $(document).off('click', '#btnQuickNewHymn').on('click', '#btnQuickNewHymn', function() {
+        var targetIdx = (typeof pastaAtiva === 'number' && pastaAtiva >= 0 && dados[pastaAtiva]) ? pastaAtiva : 0;
+        var link = $('#listaDePastas a[data-id="' + targetIdx + '"]');
+        if (link.length) {
+            link.click();
+        } else {
+            $('#listaDePastas a').first().click();
+        }
+    });
+
+    // Inserção rápida de tags de formatação litúrgica no WYSIWYG ou textarea
     function inserirTagNoEditor(tagInicio, tagFim) {
         if (typeof window.isHymnEditorRawMode === 'function' && !window.isHymnEditorRawMode() &&
             typeof window.inserirTagNoSlideAtivoDoEditor === 'function') {
@@ -747,54 +779,76 @@ $(document).ready(function() {
         marcarAlteracoesPendentes(true);
     }
 
-    $('#btnCoro, #btnInserirCoro').click(function(e) {
+    $('#btnCoro, #btnInserirCoro').off('click').on('click', function(e) {
         e.preventDefault();
+        if (window.wysiwygEditorActions && typeof window.isHymnEditorRawMode === 'function' && !window.isHymnEditorRawMode()) {
+            if (window.wysiwygEditorActions.coro()) return;
+        }
         inserirTagNoEditor('<font color="yellow"><i>CORO</i></font>\n', '');
     });
-    $('#btnFinal, #btnInserirFinal').click(function(e) {
+    $('#btnFinal, #btnInserirFinal').off('click').on('click', function(e) {
         e.preventDefault();
+        if (window.wysiwygEditorActions && typeof window.isHymnEditorRawMode === 'function' && !window.isHymnEditorRawMode()) {
+            if (window.wysiwygEditorActions.final()) return;
+        }
         inserirTagNoEditor('<font color="yellow"><i>FINAL:</i></font>\n', '');
     });
-    $('#btnContracanto').click(function(e) {
+    $('#btnInstrumentos').off('click').on('click', function(e) {
         e.preventDefault();
+        if (window.wysiwygEditorActions && typeof window.isHymnEditorRawMode === 'function' && !window.isHymnEditorRawMode()) {
+            if (window.wysiwygEditorActions.instrumentos()) return;
+        }
+        inserirTagNoEditor('<font color="yellow"><i>INSTRUMENTOS</i></font>\n', '');
+    });
+    $('#btnContracanto').off('click').on('click', function(e) {
+        e.preventDefault();
+        if (window.wysiwygEditorActions && typeof window.isHymnEditorRawMode === 'function' && !window.isHymnEditorRawMode()) {
+            if (window.wysiwygEditorActions.contracanto()) return;
+        }
         inserirTagNoEditor('<i><font color="#00ff00">', '</font></i>');
     });
-    $('#rplYI').click(function(e) {
+    $('#rplYI').off('click').on('click', function(e) {
         e.preventDefault();
+        if (window.wysiwygEditorActions && typeof window.isHymnEditorRawMode === 'function' && !window.isHymnEditorRawMode()) {
+            if (window.wysiwygEditorActions.amarelo()) return;
+        }
         inserirTagNoEditor('<font color="yellow"><i>', '</i></font>');
     });
-    $('#rplBis, #btnInserirBis').click(function(e) {
+    $('#btnClearFormatting').off('click').on('click', function(e) {
+        e.preventDefault();
+        if (window.wysiwygEditorActions) window.wysiwygEditorActions.limpar();
+    });
+    $('#rplBis, #btnInserirBis').off('click').on('click', function(e) {
         e.preventDefault();
         inserirTagNoEditor('<blockquote class="chave-bis">', '</blockquote>');
     });
-    $('#rplBis-small, #btnInserirBisFinal').click(function(e) {
+    $('#rplBis-small, #btnInserirBisFinal').off('click').on('click', function(e) {
         e.preventDefault();
-        inserirTagNoEditor('<blockquote class="chave-bis-small">', '</blockquote>');
+        inserirTagNoEditor('<blockquote class="chave-bis-no-final">', '</blockquote>');
     });
-    $('.rplanyx').click(function(e) {
+    $('#btnRemoveBrace').off('click').on('click', function(e) {
+        e.preventDefault();
+        if (window.wysiwygEditorActions) window.wysiwygEditorActions.removerChave();
+    });
+    $('.rplanyx').off('click').on('click', function(e) {
         e.preventDefault();
         var times = $(this).attr("data-times");
+        var customLabel = $(this).attr("data-label");
+        if (times === 'custom') {
+            var lbl = prompt('Digite o rótulo da chave (ex: TODOS, VARÕES, SERVAS, 7X):', 'TODOS');
+            if (!lbl || !lbl.trim()) return;
+            if (window.wysiwygEditorActions && typeof window.isHymnEditorRawMode === 'function' && !window.isHymnEditorRawMode()) {
+                window.wysiwygEditorActions.aplicarChave('custom', lbl.trim().toUpperCase());
+                return;
+            }
+            inserirTagNoEditor('<blockquote class="chave-custom" data-rep="' + lbl.trim().toUpperCase() + '">', '</blockquote>');
+            return;
+        }
+        if (window.wysiwygEditorActions && typeof window.isHymnEditorRawMode === 'function' && !window.isHymnEditorRawMode()) {
+            window.wysiwygEditorActions.aplicarChave(times, customLabel || times.replace('-small', '').toUpperCase());
+            return;
+        }
         inserirTagNoEditor('<blockquote class="chave-' + times + '">', '</blockquote>');
-    });
-    $('#btnInserir2x').click(function(e) {
-        e.preventDefault();
-        inserirTagNoEditor('<blockquote class="chaves-2x">', '</blockquote>');
-    });
-    $('#btnInserir3x').click(function(e) {
-        e.preventDefault();
-        inserirTagNoEditor('<blockquote class="chaves-3x">', '</blockquote>');
-    });
-    $('#btnInserir4x').click(function(e) {
-        e.preventDefault();
-        inserirTagNoEditor('<blockquote class="chaves-4x">', '</blockquote>');
-    });
-    $('#btnInserir5x').click(function(e) {
-        e.preventDefault();
-        inserirTagNoEditor('<blockquote class="chaves-5x">', '</blockquote>');
-    });
-    $('#btnInserir6x').click(function(e) {
-        e.preventDefault();
-        inserirTagNoEditor('<blockquote class="chaves-6x">', '</blockquote>');
     });
 
     $('#title, #content').on('input', function() {
@@ -948,6 +1002,103 @@ $(document).ready(function() {
         }
     });
 
+    $('#btnCheckGithubUpdate').off('click').on('click', async function() {
+        var $st = $('#githubUpdateStatus');
+        $st.removeClass('text-danger text-success text-warning text-info').addClass('text-warning').text('Verificando atualizações no GitHub...').show();
+        try {
+            var res = await fetch('/api/update/check', { cache: 'no-store' });
+            var data = await res.json();
+            if (!res.ok || !data.ok) throw new Error((data && data.error) || ('HTTP ' + res.status));
+            if (data.updateAvailable) {
+                var sha = (data.remoteSha || '').slice(0, 7);
+                $st.removeClass('text-warning').addClass('text-success').text('Atualização disponível (' + sha + '): ' + (data.message || ''));
+            } else {
+                $st.removeClass('text-warning').addClass('text-info').text('Sistema já está na versão mais recente do repositório.');
+            }
+        } catch (err) {
+            $st.removeClass('text-warning').addClass('text-danger').text('Erro: ' + (err.message || err));
+        }
+    });
+
+    $('#btnApplyGithubUpdate').off('click').on('click', async function() {
+        var opts = {
+            updateAppFiles: $('#updChkApp').is(':checked'),
+            updateColetanea: $('#updChkColetanea').is(':checked'),
+            updateCiasAnimada: $('#updChkCiasAnim').is(':checked'),
+            updateCiasSemAnimacao: $('#updChkCiasSem').is(':checked'),
+            updateUserDb: $('#updChkUser').is(':checked'),
+            removeDeletedOfficial: $('#localDbRemoveDeleted').is(':checked')
+        };
+        if (!opts.updateAppFiles && !opts.updateColetanea && !opts.updateCiasAnimada && !opts.updateCiasSemAnimacao && !opts.updateUserDb) {
+            $('#githubUpdateStatus').removeClass('text-success text-warning').addClass('text-danger').text('Selecione ao menos um item ou banco de louvores.').show();
+            return;
+        }
+        var $st = $('#githubUpdateStatus');
+        $st.removeClass('text-danger text-success').addClass('text-warning').text('Aplicando atualização incremental selecionada...').show();
+        try {
+            var res = await fetch('/api/update/apply', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(opts)
+            });
+            var data = await res.json();
+            if (!res.ok || !data.ok) throw new Error((data && data.error) || ('HTTP ' + res.status));
+            var ms = data.mergeSummary || {};
+            var dbInfo = (ms.added || ms.updated || ms.removed || ms.preserved)
+                ? (' | DB: +' + (ms.added || 0) + ' ~' + (ms.updated || 0) + ' -' + (ms.removed || 0) + ' (preservados: ' + (ms.preserved || 0) + ')')
+                : '';
+            $st.removeClass('text-warning').addClass('text-success').text('Concluído (' + (data.updatedFiles || 0) + ' arquivo(s)' + dbInfo + ').');
+            if (typeof HymnDB !== 'undefined' && (opts.updateColetanea || opts.updateCiasAnimada || opts.updateCiasSemAnimacao || opts.updateUserDb)) {
+                await HymnDB.clearSlidesCache();
+                var freshCols = await HymnDB.loadCatalog();
+                if (freshCols && freshCols.length > 0) {
+                    dados = freshCols;
+                    atualizaListasFromJSON(dados);
+                }
+            }
+        } catch (err) {
+            $st.removeClass('text-warning').addClass('text-danger').text('Erro ao atualizar: ' + (err.message || err));
+        }
+    });
+
+    $('#btnRunLocalDbMerge').off('click').on('click', async function() {
+        var inp = document.getElementById('localDbMergeFile');
+        var file = inp && inp.files && inp.files[0];
+        var $st = $('#localDbMergeStatus');
+        if (!file) {
+            $st.removeClass('text-success text-warning').addClass('text-danger').text('Selecione um arquivo .db para mesclar incrementalmente.').show();
+            return;
+        }
+        var params = new URLSearchParams({
+            target: $('#localDbMergeTarget').val() || 'auto',
+            fileName: file.name || 'update.db',
+            removeDeleted: $('#localDbRemoveDeleted').is(':checked') ? 'true' : 'false'
+        });
+        $st.removeClass('text-danger text-success').addClass('text-warning').text('Mesclando ' + file.name + ' incrementalmente...').show();
+        try {
+            var res = await fetch('/api/db/merge-local?' + params.toString(), {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/octet-stream' },
+                body: file
+            });
+            var data = await res.json();
+            if (!res.ok || !data.ok) throw new Error((data && data.error) || ('HTTP ' + res.status));
+            $st.removeClass('text-warning').addClass('text-success').text(
+                'Mesclado em ' + data.targetFile + ': +' + (data.added || 0) + ' adicionados, ~' + (data.updated || 0) + ' atualizados, -' + (data.removed || 0) + ' removidos, ' + (data.preserved || 0) + ' preservados (' + (data.unchanged || 0) + ' sem alteração).'
+            );
+            if (typeof HymnDB !== 'undefined') {
+                await HymnDB.clearSlidesCache();
+                var freshCols = await HymnDB.loadCatalog();
+                if (freshCols && freshCols.length > 0) {
+                    dados = freshCols;
+                    atualizaListasFromJSON(dados);
+                }
+            }
+        } catch (err) {
+            $st.removeClass('text-warning').addClass('text-danger').text('Falha no merge: ' + (err.message || err));
+        }
+    });
+
     $('#btnRunPptxUpdate').off('click').on('click', async function() {
         var input = document.getElementById('pptxUpdateFile');
         var file = input && input.files && input.files[0];
@@ -1073,9 +1224,9 @@ $(document).ready(function() {
         $('#selectImageModal').modal('show');
     });
 
-    $('input[type=radio][name=imgColor_1], input[type=radio][name=imgColor_2], input[type=radio][name=imgColor_3]').change(function() {
-        var id = parseInt($(this).attr('name').replace('imgColor_', ''));
-        var tipo = parseInt($(this).val()); // 1 = Imagem, 2 = Cor
+    $('input[type=radio][name^="imgColor_"]').change(function() {
+        var id = parseInt($(this).attr('name').replace('imgColor_', ''), 10);
+        var tipo = parseInt($(this).val(), 10); // 1 = Imagem, 2 = Cor
         var old = getBackground(id);
         setBackground(id, tipo, old.color, old.image_file, old.media_type);
         atualizarVisualFundoConfig(getBackground(id));
@@ -1083,8 +1234,8 @@ $(document).ready(function() {
         updateViewSlides(projecaoAtiva);
     });
 
-    $('#color_1, #color_2, #color_3').on('input change', function() {
-        var id = parseInt($(this).attr('id').replace('color_', ''));
+    $('input[id^="color_"]').on('input change', function() {
+        var id = parseInt($(this).attr('id').replace('color_', ''), 10);
         var old = getBackground(id);
         var cor = $(this).val();
         setBackground(id, 2, cor, old.image_file, old.media_type);
@@ -1419,21 +1570,17 @@ $(document).ready(function() {
         }, 150);
     });
 
-    // Trava de segurança: garante a liberação da interface e disparo único do Telão
+    // Trava de segurança: garante a liberação da interface caso o carregamento demore
     setTimeout(function() {
         hideLoading();
     }, 600);
-    setTimeout(function() {
-        if (typeof window.iniciarTelaoAutomatico === 'function') {
-            window.iniciarTelaoAutomatico();
-        }
-    }, 1000);
 
-    // Inicia monitoramento contínuo das pastas automáticas (pausado quando aba está oculta)
+    // Monitoramento de pastas automáticas apenas quando conectadas e aba visível
     setInterval(function() {
         if (typeof document !== 'undefined' && document.hidden) return;
+        if (!dirHandleSoftware && !dirHandleVideos && !dirHandleImagens) return;
         escanearPastasAutomaticas();
-    }, 8000);
+    }, 15000);
     window.addEventListener('focus', function() {
         if (typeof window.solicitarScanPastasDebounce === 'function') {
             window.solicitarScanPastasDebounce();

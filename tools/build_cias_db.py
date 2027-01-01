@@ -507,7 +507,7 @@ def parse_timing(timing_el):
             eff_class = 'icm-anim-fadeOut'
         elif am is not None and 'path' in am.attrib:
             path_s = am.attrib['path']
-            nums = re.findall(r'[-+]?\d*\.?\d+', path_s)
+            nums = re.findall(r'[-+]?(?:\d*\.\d+|\d+\.?)(?:[eE][-+]?\d+)?', path_s)
             if len(nums) >= 4:
                 x0, y0 = float(nums[0]), float(nums[1])
                 x1, y1 = float(nums[-2]), float(nums[-1])
@@ -729,7 +729,9 @@ def parse_rich_slide(z, slide_path, slide_w_emu, slide_h_emu, theme_cache, regis
                 anim_style = ''
                 if anim:
                     anim_cls = ' ' + anim['class']
-                    anim_style = f"--icm-delay:{anim['delay']}ms;--icm-dur:{anim['dur']}ms;--icm-dx:{anim['dx']:.2f}%;--icm-dy:{anim['dy']:.2f}%;"
+                    pic_dx_px = max(-1720.0, min(1720.0, anim['dx'] * 19.20))
+                    pic_dy_px = max(-960.0, min(960.0, anim['dy'] * 10.80))
+                    anim_style = f"--icm-delay:{anim['delay']}ms;--icm-dur:{anim['dur']}ms;--icm-dx:{pic_dx_px:.1f}px;--icm-dy:{pic_dy_px:.1f}px;"
                 layers_html.append(
                     f'<img class="rich-el rich-pic{anim_cls}" data-spid="{html_lib.escape(spid)}" '
                     f'src="/api/db/asset?hash={h}" style="{base_style}{anim_style}object-fit:fill;" alt="">'
@@ -854,16 +856,74 @@ def parse_rich_slide(z, slide_path, slide_w_emu, slide_h_emu, theme_cache, regis
                 if plain_ps:
                     text_lines_collected.extend(plain_ps)
 
-                base_style = emit_xfrm_style(x, y, cx, cy, rot, fh, fv)
-                anim = timing_map.get(spid)
+                lp = (x / slide_w_emu) * 100.0
+                tp = (y / slide_h_emu) * 100.0
+                wp = (cx / slide_w_emu) * 100.0
+                hp = (cy / slide_h_emu) * 100.0
+                has_txt_sp = bool(plain_ps)
+                txt_joined = ' '.join(plain_ps)
+                is_lyric_box = has_txt_sp and (len(txt_joined) >= 12 or wp >= 18.0)
+
+                anim = dict(timing_map[spid]) if spid in timing_map else None
+                if anim and has_txt_sp and anim['class'] == 'icm-anim-fadeOut':
+                    anim['class'] = 'icm-anim-fadeIn'
+
+                def clamp_box_inside(bl, bt, bw, bh):
+                    bw = min(97.0, max(2.0, bw))
+                    bh = min(97.0, max(2.0, bh))
+                    if bl < 1.5:
+                        bl = 1.5
+                    if bt < 1.2:
+                        bt = 1.2
+                    if bl + bw > 98.5:
+                        bl = max(1.5, 98.5 - bw)
+                        if bl + bw > 98.5:
+                            bw = 98.5 - bl
+                    if bt + bh > 98.5:
+                        bt = max(1.2, 98.5 - bh)
+                        if bt + bh > 98.5:
+                            bh = 98.5 - bt
+                    return bl, bt, bw, bh
+
+                dx_px = 0.0
+                dy_px = 0.0
+                if anim and anim['class'] == 'icm-anim-motion':
+                    end_l = lp + anim['dx']
+                    end_t = tp + anim['dy']
+                    starts_on_screen = (-2.0 <= lp <= 96.0) and (lp + wp <= 104.0) and (-2.0 <= tp <= 96.0) and (tp + hp <= 104.0)
+                    ends_off_screen = (end_l < 0.0) or (end_l + wp > 100.5) or (end_t < 0.0) or (end_t + hp > 100.5)
+                    if is_lyric_box:
+                        if starts_on_screen and ends_off_screen:
+                            lp, tp, wp, hp = clamp_box_inside(lp, tp, wp, hp)
+                            anim['class'] = 'icm-anim-fadeIn'
+                        else:
+                            end_l, end_t, wp, hp = clamp_box_inside(end_l, end_t, wp, hp)
+                            dx_px = (end_l - lp) * 19.20
+                            dy_px = (end_t - tp) * 10.80
+                    else:
+                        dx_px = max(-1720.0, min(1720.0, anim['dx'] * 19.20))
+                        dy_px = max(-960.0, min(960.0, anim['dy'] * 10.80))
+                elif has_txt_sp:
+                    lp, tp, wp, hp = clamp_box_inside(lp, tp, wp, hp)
+
+                tr = []
+                if abs(rot) > 0.5:
+                    tr.append(f'rotate({rot:.1f}deg)')
+                if fh:
+                    tr.append('scaleX(-1)')
+                if fv:
+                    tr.append('scaleY(-1)')
+                tr_css = f'transform:{" ".join(tr)};' if tr else ''
+                base_style = f'position:absolute;left:{lp:.2f}%;top:{tp:.2f}%;width:{wp:.2f}%;height:{hp:.2f}%;{tr_css}'
+
                 anim_cls = ''
                 anim_style = ''
                 if anim:
                     anim_cls = ' ' + anim['class']
-                    anim_style = f"--icm-delay:{anim['delay']}ms;--icm-dur:{anim['dur']}ms;--icm-dx:{anim['dx']:.2f}%;--icm-dy:{anim['dy']:.2f}%;"
+                    anim_style = f"--icm-delay:{anim['delay']}ms;--icm-dur:{anim['dur']}ms;--icm-dx:{dx_px:.1f}px;--icm-dy:{dy_px:.1f}px;"
                 shadow_css = 'text-shadow:0 3px 10px rgba(0,0,0,0.85),0 0 4px rgba(0,0,0,0.9);' if (p_htmls and not fill_css) else ''
                 inner_html = ''.join(p_htmls)
-                box_css = f'display:flex;flex-direction:column;justify-content:{v_align};padding:6px 12px;box-sizing:border-box;overflow:visible;'
+                box_css = f'display:flex;flex-direction:column;justify-content:{v_align};padding:6px 12px;box-sizing:border-box;overflow-wrap:break-word;overflow:visible;'
                 layers_html.append(
                     f'<div class="rich-el rich-sp{anim_cls}" data-spid="{html_lib.escape(spid)}" '
                     f'style="{base_style}{fill_css}{border_css}{radius_css}{shadow_css}{box_css}{anim_style}">{inner_html}</div>'

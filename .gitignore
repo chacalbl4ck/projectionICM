@@ -40,6 +40,8 @@ updater_config.json
 
 # Dependências locais e metadados de sistema/IDE
 node_modules/
+__pycache__/
+*.pyc
 .vscode/
 .idea/
 Thumbs.db

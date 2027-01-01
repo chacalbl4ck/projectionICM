@@ -240,6 +240,40 @@ namespace ProjecaoICMDesktop
         public string Error;
     }
 
+    public class DbMergeSummary
+    {
+        public bool Ok = true;
+        public string Error;
+        public string TargetFile;
+        public int Added;
+        public int Updated;
+        public int Removed;
+        public int Preserved;
+        public int Unchanged;
+        public int DbFilesTouched;
+
+        public void Accumulate(DbMergeSummary other)
+        {
+            if (other == null) return;
+            Added += other.Added;
+            Updated += other.Updated;
+            Removed += other.Removed;
+            Preserved += other.Preserved;
+            Unchanged += other.Unchanged;
+            DbFilesTouched += other.DbFilesTouched > 0 ? other.DbFilesTouched : 1;
+        }
+    }
+
+    public class UpdateSelectionOptions
+    {
+        public bool UpdateAppFiles = true;
+        public bool UpdateColetanea = true;
+        public bool UpdateCiasAnimada = false;
+        public bool UpdateCiasSemAnimacao = false;
+        public bool UpdateUserDb = false;
+        public bool RemoveDeletedOfficial = true;
+    }
+
     public class UpdateApplyResult
     {
         public bool Ok;
@@ -247,6 +281,7 @@ namespace ProjecaoICMDesktop
         public string RemoteSha;
         public bool RequiresExeSwap;
         public string Error;
+        public DbMergeSummary MergeSummary;
     }
 
     public static class SystemUpdater
@@ -290,6 +325,17 @@ namespace ProjecaoICMDesktop
             }
         }
 
+        public static string ClassifyDatabaseKey(string relPath)
+        {
+            if (string.IsNullOrEmpty(relPath)) return null;
+            string lower = relPath.Replace('\\', '/').TrimStart('/').ToLowerInvariant();
+            if (lower == "data/coletanea.db") return "coletanea";
+            if (lower == "data/cias.db" || Regex.IsMatch(lower, @"^data/cias_part\d+\.db$")) return "cias_animada";
+            if (lower == "data/cias_sem_animacao.db") return "cias_sem_animacao";
+            if (Regex.IsMatch(lower, @"^data/user_\d+\.db$")) return "user";
+            return null;
+        }
+
         public static bool IsPreservedRelativePath(string relPath)
         {
             if (string.IsNullOrEmpty(relPath)) return true;
@@ -297,7 +343,7 @@ namespace ProjecaoICMDesktop
             if (string.IsNullOrEmpty(norm) || norm.Contains("..")) return true;
             string lower = norm.ToLowerInvariant();
             if (lower == "data/data.json") return true;
-            if (lower == "data/cias.db" || Regex.IsMatch(lower, @"^data/user_\d+\.db$")) return true;
+            if (lower == "data/cias.db" || Regex.IsMatch(lower, @"^data/cias_part\d+\.db$") || lower == "data/cias_sem_animacao.db" || Regex.IsMatch(lower, @"^data/user_\d+\.db$")) return true;
             if (lower == "data/coletanea.db") return false; // tratado via MergeIncomingDatabase com preservação de edições do usuário
             if (lower == "projecao_icm_log.txt") return true;
             if (lower == ".update_version.json") return true;
@@ -306,6 +352,32 @@ namespace ProjecaoICMDesktop
             if (lower == ".active_port" || lower == ".bundle_version") return true;
             if (lower.StartsWith(".git/", StringComparison.Ordinal) || lower == ".git") return true;
             return false;
+        }
+
+        public static bool ShouldProcessUpdateEntry(string relPath, UpdateSelectionOptions opts)
+        {
+            if (opts == null) return !IsPreservedRelativePath(relPath);
+            if (string.IsNullOrEmpty(relPath)) return false;
+            string norm = relPath.Replace('\\', '/').TrimStart('/');
+            if (string.IsNullOrEmpty(norm) || norm.Contains("..")) return false;
+            string lower = norm.ToLowerInvariant();
+            if (lower == "data/data.json" || lower == "projecao_icm_log.txt" || lower == ".update_version.json" ||
+                lower == "server_settings.json" || lower == "updater_config.json" || lower == ".active_port" ||
+                lower == ".bundle_version" || lower.StartsWith(".git/", StringComparison.Ordinal) || lower == ".git")
+                return false;
+
+            string dbKey = ClassifyDatabaseKey(lower);
+            if (dbKey != null)
+            {
+                if (dbKey == "coletanea") return opts.UpdateColetanea;
+                if (dbKey == "cias_animada") return opts.UpdateCiasAnimada;
+                if (dbKey == "cias_sem_animacao") return opts.UpdateCiasSemAnimacao;
+                if (dbKey == "user") return opts.UpdateUserDb;
+                return false;
+            }
+            if (lower.EndsWith(".db", StringComparison.Ordinal) || lower.EndsWith(".db-wal", StringComparison.Ordinal) || lower.EndsWith(".db-shm", StringComparison.Ordinal))
+                return false;
+            return opts.UpdateAppFiles;
         }
 
         private static byte[] HttpGetBytes(string url, string bearerToken, string acceptHeader)
@@ -388,7 +460,14 @@ namespace ProjecaoICMDesktop
 
         public static UpdateApplyResult DownloadAndApply(string webRoot, SystemFileLogger logger)
         {
+            return DownloadAndApply(webRoot, new UpdateSelectionOptions(), logger);
+        }
+
+        public static UpdateApplyResult DownloadAndApply(string webRoot, UpdateSelectionOptions opts, SystemFileLogger logger)
+        {
+            if (opts == null) opts = new UpdateSelectionOptions();
             UpdateApplyResult res = new UpdateApplyResult();
+            DbMergeSummary totalMerge = new DbMergeSummary();
             try
             {
                 UpdateCheckResult check = CheckForUpdates(webRoot);
@@ -403,6 +482,7 @@ namespace ProjecaoICMDesktop
                 byte[] zipBytes = HttpGetBytes(zipUrl, token, "application/vnd.github+json");
 
                 string rootPrefix = Path.GetFullPath(webRoot).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+                string liveDataDir = SqliteHymnRepository.ResolveDataDir(webRoot);
                 string selfExeName = Path.GetFileName(Application.ExecutablePath);
                 int updatedCount = 0;
                 bool swappedExe = false;
@@ -417,26 +497,29 @@ namespace ProjecaoICMDesktop
                         int slash = full.IndexOf('/');
                         if (slash <= 0 || slash + 1 >= full.Length) continue;
                         string rel = full.Substring(slash + 1);
-                        if (IsPreservedRelativePath(rel)) continue;
+                        if (!ShouldProcessUpdateEntry(rel, opts)) continue;
 
-                        string destPath = Path.GetFullPath(Path.Combine(webRoot, rel.Replace('/', Path.DirectorySeparatorChar)));
-                        if (!destPath.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase)) continue;
+                        string dbKey = ClassifyDatabaseKey(rel);
+                        string destPath = dbKey != null
+                            ? Path.GetFullPath(Path.Combine(liveDataDir, Path.GetFileName(rel)))
+                            : Path.GetFullPath(Path.Combine(webRoot, rel.Replace('/', Path.DirectorySeparatorChar)));
+                        if (dbKey == null && !destPath.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase)) continue;
 
                         string parent = Path.GetDirectoryName(destPath);
                         if (!Directory.Exists(parent)) Directory.CreateDirectory(parent);
 
                         bool isRunningExe = string.Equals(rel, selfExeName, StringComparison.OrdinalIgnoreCase);
-                        bool isSqliteDb = string.Equals(rel.Replace('\\', '/'), "data/coletanea.db", StringComparison.OrdinalIgnoreCase);
                         string writeTarget = isRunningExe
                             ? (destPath + ".new")
-                            : (isSqliteDb && File.Exists(destPath) ? (destPath + ".incoming") : destPath);
+                            : (dbKey != null ? (destPath + ".incoming") : destPath);
                         try
                         {
                             entry.ExtractToFile(writeTarget, true);
-                            if (isSqliteDb && File.Exists(destPath + ".incoming"))
+                            if (dbKey != null && File.Exists(writeTarget))
                             {
-                                SqliteHymnRepository.MergeIncomingDatabase(destPath, destPath + ".incoming", logger);
-                                try { File.Delete(destPath + ".incoming"); } catch { }
+                                DbMergeSummary dbSum = SqliteHymnRepository.MergeIncomingDatabaseIncremental(destPath, writeTarget, opts.RemoveDeletedOfficial, logger);
+                                totalMerge.Accumulate(dbSum);
+                                try { File.Delete(writeTarget); } catch { }
                             }
                             updatedCount++;
                             if (isRunningExe) swappedExe = true;
@@ -448,21 +531,27 @@ namespace ProjecaoICMDesktop
                     }
                 }
 
-                string metaJson = new JavaScriptSerializer().Serialize(new Dictionary<string, object> {
-                    { "sha", check.RemoteSha },
-                    { "updatedAt", DateTime.UtcNow.ToString("o") }
-                });
-                File.WriteAllText(Path.Combine(webRoot, ".update_version.json"), metaJson, Encoding.UTF8);
+                if (opts.UpdateAppFiles)
+                {
+                    string metaJson = new JavaScriptSerializer().Serialize(new Dictionary<string, object> {
+                        { "sha", check.RemoteSha },
+                        { "updatedAt", DateTime.UtcNow.ToString("o") }
+                    });
+                    File.WriteAllText(Path.Combine(webRoot, ".update_version.json"), metaJson, Encoding.UTF8);
+                }
 
                 if (logger != null)
                 {
-                    logger.Info("UPDATER", "Atualizacao concluida a partir do GitHub", string.Format("arquivos={0}, sha={1}", updatedCount, check.RemoteSha));
+                    logger.Info("UPDATER", "Atualizacao seletiva concluida a partir do GitHub",
+                        string.Format("arquivos={0}, db_add={1}, db_upd={2}, db_rem={3}, db_pres={4}, sha={5}",
+                            updatedCount, totalMerge.Added, totalMerge.Updated, totalMerge.Removed, totalMerge.Preserved, check.RemoteSha));
                 }
 
                 res.Ok = true;
                 res.UpdatedFiles = updatedCount;
                 res.RemoteSha = check.RemoteSha;
                 res.RequiresExeSwap = swappedExe;
+                res.MergeSummary = totalMerge;
                 return res;
             }
             catch (Exception ex)
@@ -650,7 +739,7 @@ namespace ProjecaoICMDesktop
         public string DataDir { get { return _dataDir; } }
         public long UserDbMaxBytes { get { return _userDbMaxBytes; } set { if (value > 0) _userDbMaxBytes = value; } }
 
-        private static string ResolveDataDir(string webRoot)
+        public static string ResolveDataDir(string webRoot)
         {
             if (!string.IsNullOrEmpty(ForceDataDirForTests))
             {
@@ -1114,12 +1203,12 @@ namespace ProjecaoICMDesktop
 
         public Dictionary<string, object> GetCatalog(bool includeSlides)
         {
-            lock (_dbSync)
+            if (!File.Exists(_dbPath)) EnsureSchema();
+            IntPtr db = OpenReadOnlyDb(_dbPath);
+            if (db == IntPtr.Zero) db = OpenDb();
+            JavaScriptSerializer js = CreateSerializer();
+            try
             {
-                IntPtr db = OpenDb();
-                JavaScriptSerializer js = CreateSerializer();
-                try
-                {
                     Dictionary<string, string> meta = new Dictionary<string, string>();
                     IntPtr stMeta = Prepare(db, "SELECT key, value FROM app_meta");
                     try
@@ -1273,7 +1362,6 @@ namespace ProjecaoICMDesktop
                 {
                     SqliteNative.sqlite3_close_v2(db);
                 }
-            }
         }
 
         private static void AppendCatalogFromDb(IntPtr db, JavaScriptSerializer js, List<Dictionary<string, object>> collections, Dictionary<long, Dictionary<string, object>> colMap, bool includeSlides)
@@ -1500,35 +1588,32 @@ namespace ProjecaoICMDesktop
             paths.Add(_dbPath);
             if (paths.Count == 0) return false;
 
-            lock (_dbSync)
+            foreach (string ciasPath in paths)
             {
-                foreach (string ciasPath in paths)
+                IntPtr db = OpenReadOnlyDb(ciasPath);
+                if (db == IntPtr.Zero) continue;
+                List<IntPtr> allocs = new List<IntPtr>();
+                try
                 {
-                    IntPtr db = OpenReadOnlyDb(ciasPath);
-                    if (db == IntPtr.Zero) continue;
-                    List<IntPtr> allocs = new List<IntPtr>();
+                    IntPtr st = Prepare(db, "SELECT mime_type, data FROM media_assets WHERE hash = ? LIMIT 1");
                     try
                     {
-                        IntPtr st = Prepare(db, "SELECT mime_type, data FROM media_assets WHERE hash = ? LIMIT 1");
-                        try
+                        BindUtf8(st, 1, cleanHash, allocs);
+                        if (SqliteNative.sqlite3_step(st) == SqliteNative.SQLITE_ROW)
                         {
-                            BindUtf8(st, 1, cleanHash, allocs);
-                            if (SqliteNative.sqlite3_step(st) == SqliteNative.SQLITE_ROW)
-                            {
-                                string mt = SqliteNative.ReadUtf8Column(st, 0);
-                                if (!string.IsNullOrEmpty(mt)) mimeType = mt;
-                                data = SqliteNative.ReadBlobColumn(st, 1);
-                                if (data != null && data.Length > 0) return true;
-                            }
+                            string mt = SqliteNative.ReadUtf8Column(st, 0);
+                            if (!string.IsNullOrEmpty(mt)) mimeType = mt;
+                            data = SqliteNative.ReadBlobColumn(st, 1);
+                            if (data != null && data.Length > 0) return true;
                         }
-                        finally { SqliteNative.sqlite3_finalize(st); }
                     }
-                    catch { }
-                    finally
-                    {
-                        foreach (IntPtr p in allocs) Marshal.FreeHGlobal(p);
-                        SqliteNative.sqlite3_close_v2(db);
-                    }
+                    finally { SqliteNative.sqlite3_finalize(st); }
+                }
+                catch { }
+                finally
+                {
+                    foreach (IntPtr p in allocs) Marshal.FreeHGlobal(p);
+                    SqliteNative.sqlite3_close_v2(db);
                 }
             }
             return false;
@@ -1536,22 +1621,19 @@ namespace ProjecaoICMDesktop
 
         public Dictionary<string, object> GetHymn(long hymnId, string uid)
         {
-            lock (_dbSync)
+            JavaScriptSerializer js = CreateSerializer();
+            string owner = FindOwnerDbPath(hymnId, uid);
+            if (string.IsNullOrEmpty(owner)) return null;
+            IntPtr db = OpenReadOnlyDb(owner);
+            if (db == IntPtr.Zero) return null;
+            try
             {
-                JavaScriptSerializer js = CreateSerializer();
-                string owner = FindOwnerDbPath(hymnId, uid);
-                if (string.IsNullOrEmpty(owner)) return null;
-                IntPtr db = OpenReadOnlyDb(owner);
-                if (db == IntPtr.Zero) return null;
-                try
-                {
-                    return ReadHymnFromDb(db, hymnId, uid, js);
-                }
-                catch { return null; }
-                finally
-                {
-                    SqliteNative.sqlite3_close_v2(db);
-                }
+                return ReadHymnFromDb(db, hymnId, uid, js);
+            }
+            catch { return null; }
+            finally
+            {
+                SqliteNative.sqlite3_close_v2(db);
             }
         }
 
@@ -2313,13 +2395,181 @@ namespace ProjecaoICMDesktop
             }
         }
 
+        private class DiffSlideRow
+        {
+            public long HymnId;
+            public int SlideIndex;
+            public string Role;
+            public string Label;
+            public string RawText;
+            public string RenderedHtml;
+            public string AnnotationsJson;
+            public string UpdatedAt;
+        }
+
+        private class DiffHymnRow
+        {
+            public long Id;
+            public long CollectionId;
+            public string CollectionSlug;
+            public string Uid;
+            public string Number;
+            public string Title;
+            public string NormTitle;
+            public int SlideCount;
+            public int HasChorus;
+            public int HasFinal;
+            public int HasRepeats;
+            public int IsCustomEdited;
+            public string Source;
+            public int SortOrder;
+            public string UpdatedAt;
+            public List<DiffSlideRow> Slides = new List<DiffSlideRow>();
+            public string Fingerprint;
+        }
+
+        private static string ComputeHymnFingerprint(DiffHymnRow h)
+        {
+            StringBuilder sb = new StringBuilder();
+            sb.Append(h.CollectionSlug ?? "").Append('|')
+              .Append(h.Number ?? "").Append('|')
+              .Append(h.Title ?? "").Append('|')
+              .Append(h.SlideCount).Append('|');
+            for (int i = 0; i < h.Slides.Count; i++)
+            {
+                DiffSlideRow s = h.Slides[i];
+                sb.Append(s.SlideIndex).Append(':').Append(s.Role ?? "").Append(':')
+                  .Append(s.Label ?? "").Append(':').Append(s.RawText ?? "").Append(':')
+                  .Append(s.AnnotationsJson ?? "[]").Append(':').Append(s.RenderedHtml ?? "").Append('\n');
+            }
+            using (SHA256 sha = SHA256.Create())
+            {
+                byte[] hash = sha.ComputeHash(Encoding.UTF8.GetBytes(sb.ToString()));
+                return Convert.ToBase64String(hash);
+            }
+        }
+
+        private static Dictionary<long, DiffHymnRow> LoadDbHymnsSnapshot(IntPtr db, string dbAlias)
+        {
+            Dictionary<long, DiffHymnRow> byId = new Dictionary<long, DiffHymnRow>();
+            string pfx = string.IsNullOrEmpty(dbAlias) ? "" : (dbAlias + ".");
+            IntPtr stH = Prepare(db,
+                "SELECT h.id, h.collection_id, COALESCE(c.slug,''), h.uid, COALESCE(h.number,''), COALESCE(h.title,''), " +
+                "COALESCE(h.norm_title,''), h.slide_count, h.has_chorus, h.has_final, h.has_repeats, h.is_custom_edited, " +
+                "COALESCE(h.source,'system'), h.sort_order, COALESCE(h.updated_at,'') " +
+                "FROM " + pfx + "hymns h LEFT JOIN " + pfx + "collections c ON c.id = h.collection_id");
+            try
+            {
+                while (SqliteNative.sqlite3_step(stH) == SqliteNative.SQLITE_ROW)
+                {
+                    DiffHymnRow r = new DiffHymnRow
+                    {
+                        Id = SqliteNative.sqlite3_column_int64(stH, 0),
+                        CollectionId = SqliteNative.sqlite3_column_int64(stH, 1),
+                        CollectionSlug = SqliteNative.ReadUtf8Column(stH, 2),
+                        Uid = SqliteNative.ReadUtf8Column(stH, 3),
+                        Number = SqliteNative.ReadUtf8Column(stH, 4),
+                        Title = SqliteNative.ReadUtf8Column(stH, 5),
+                        NormTitle = SqliteNative.ReadUtf8Column(stH, 6),
+                        SlideCount = SqliteNative.sqlite3_column_int(stH, 7),
+                        HasChorus = SqliteNative.sqlite3_column_int(stH, 8),
+                        HasFinal = SqliteNative.sqlite3_column_int(stH, 9),
+                        HasRepeats = SqliteNative.sqlite3_column_int(stH, 10),
+                        IsCustomEdited = SqliteNative.sqlite3_column_int(stH, 11),
+                        Source = SqliteNative.ReadUtf8Column(stH, 12),
+                        SortOrder = SqliteNative.sqlite3_column_int(stH, 13),
+                        UpdatedAt = SqliteNative.ReadUtf8Column(stH, 14)
+                    };
+                    if (!string.IsNullOrEmpty(r.Uid)) byId[r.Id] = r;
+                }
+            }
+            finally { SqliteNative.sqlite3_finalize(stH); }
+
+            IntPtr stS = Prepare(db,
+                "SELECT hymn_id, slide_index, COALESCE(slide_role,'verse'), COALESCE(slide_label,''), " +
+                "COALESCE(raw_text,''), COALESCE(rendered_html,''), COALESCE(annotations_json,'[]'), COALESCE(updated_at,'') " +
+                "FROM " + pfx + "hymn_slides ORDER BY hymn_id ASC, slide_index ASC");
+            try
+            {
+                while (SqliteNative.sqlite3_step(stS) == SqliteNative.SQLITE_ROW)
+                {
+                    long hid = SqliteNative.sqlite3_column_int64(stS, 0);
+                    DiffHymnRow parent;
+                    if (!byId.TryGetValue(hid, out parent)) continue;
+                    parent.Slides.Add(new DiffSlideRow
+                    {
+                        HymnId = hid,
+                        SlideIndex = SqliteNative.sqlite3_column_int(stS, 1),
+                        Role = SqliteNative.ReadUtf8Column(stS, 2),
+                        Label = SqliteNative.ReadUtf8Column(stS, 3),
+                        RawText = SqliteNative.ReadUtf8Column(stS, 4),
+                        RenderedHtml = SqliteNative.ReadUtf8Column(stS, 5),
+                        AnnotationsJson = SqliteNative.ReadUtf8Column(stS, 6),
+                        UpdatedAt = SqliteNative.ReadUtf8Column(stS, 7)
+                    });
+                }
+            }
+            finally { SqliteNative.sqlite3_finalize(stS); }
+
+            foreach (DiffHymnRow row in byId.Values)
+                row.Fingerprint = ComputeHymnFingerprint(row);
+            return byId;
+        }
+
+        private static bool TableExists(IntPtr db, string dbAlias, string tableName)
+        {
+            string pfx = string.IsNullOrEmpty(dbAlias) ? "sqlite_master" : (dbAlias + ".sqlite_master");
+            IntPtr st = Prepare(db, "SELECT 1 FROM " + pfx + " WHERE type='table' AND name=? LIMIT 1");
+            List<IntPtr> allocs = new List<IntPtr>();
+            try
+            {
+                BindUtf8(st, 1, tableName, allocs);
+                return SqliteNative.sqlite3_step(st) == SqliteNative.SQLITE_ROW;
+            }
+            finally
+            {
+                SqliteNative.sqlite3_finalize(st);
+                foreach (IntPtr p in allocs) Marshal.FreeHGlobal(p);
+            }
+        }
+
         public static void MergeIncomingDatabase(string liveDbPath, string incomingDbPath, SystemFileLogger logger)
         {
-            if (string.IsNullOrEmpty(liveDbPath) || string.IsNullOrEmpty(incomingDbPath) || !File.Exists(incomingDbPath)) return;
+            MergeIncomingDatabaseIncremental(liveDbPath, incomingDbPath, true, logger);
+        }
+
+        public static DbMergeSummary MergeIncomingDatabaseIncremental(string liveDbPath, string incomingDbPath, bool removeDeletedOfficial, SystemFileLogger logger)
+        {
+            DbMergeSummary summary = new DbMergeSummary { TargetFile = Path.GetFileName(liveDbPath ?? "") };
+            if (string.IsNullOrEmpty(liveDbPath) || string.IsNullOrEmpty(incomingDbPath) || !File.Exists(incomingDbPath))
+            {
+                summary.Ok = false;
+                summary.Error = "Arquivo de entrada não encontrado.";
+                return summary;
+            }
             if (!File.Exists(liveDbPath))
             {
+                string dir = Path.GetDirectoryName(liveDbPath);
+                if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir)) Directory.CreateDirectory(dir);
                 File.Copy(incomingDbPath, liveDbPath, true);
-                return;
+                IntPtr pNew = SqliteNative.AllocUtf8(liveDbPath);
+                IntPtr dbNew = IntPtr.Zero;
+                try
+                {
+                    if (SqliteNative.sqlite3_open_v2(pNew, out dbNew, SqliteNative.SQLITE_OPEN_READONLY, IntPtr.Zero) == SqliteNative.SQLITE_OK)
+                    {
+                        IntPtr stC = Prepare(dbNew, "SELECT COUNT(*) FROM hymns");
+                        try { if (SqliteNative.sqlite3_step(stC) == SqliteNative.SQLITE_ROW) summary.Added = SqliteNative.sqlite3_column_int(stC, 0); }
+                        finally { SqliteNative.sqlite3_finalize(stC); }
+                    }
+                }
+                finally
+                {
+                    if (dbNew != IntPtr.Zero) SqliteNative.sqlite3_close_v2(dbNew);
+                    Marshal.FreeHGlobal(pNew);
+                }
+                summary.DbFilesTouched = 1;
+                return summary;
             }
 
             IntPtr pPath = SqliteNative.AllocUtf8(liveDbPath);
@@ -2328,7 +2578,11 @@ namespace ProjecaoICMDesktop
             try
             {
                 if (SqliteNative.sqlite3_open_v2(pPath, out db, SqliteNative.SQLITE_OPEN_READWRITE, IntPtr.Zero) != SqliteNative.SQLITE_OK)
-                    return;
+                {
+                    summary.Ok = false;
+                    summary.Error = "Não foi possível abrir o banco local.";
+                    return summary;
+                }
                 SqliteNative.sqlite3_busy_timeout(db, 5000);
                 ExecSql(db, "PRAGMA foreign_keys = ON;");
 
@@ -2340,44 +2594,239 @@ namespace ProjecaoICMDesktop
                 }
                 finally { SqliteNative.sqlite3_finalize(stAttach); }
 
+                ExecSql(db, "BEGIN IMMEDIATE;");
                 ExecSql(db,
-                    "BEGIN IMMEDIATE;" +
-                    // Insere coleções novas do pacote oficial
                     "INSERT OR IGNORE INTO collections (slug, name, edition, is_primary, sort_order, updated_at) " +
                     "SELECT slug, name, edition, is_primary, sort_order, updated_at FROM inc.collections;" +
-                    // Atualiza nome/ordem das coleções oficiais
                     "UPDATE collections SET name = (SELECT name FROM inc.collections c2 WHERE c2.slug = collections.slug), " +
                     "edition = (SELECT edition FROM inc.collections c2 WHERE c2.slug = collections.slug), " +
                     "is_primary = (SELECT is_primary FROM inc.collections c2 WHERE c2.slug = collections.slug), " +
                     "sort_order = (SELECT sort_order FROM inc.collections c2 WHERE c2.slug = collections.slug) " +
-                    "WHERE slug IN (SELECT slug FROM inc.collections);" +
-                    // Remove hinos oficiais não editados pelo usuário cujos UIDs estão no pacote recebido (para re-inserir atualizados)
-                    "DELETE FROM hymns WHERE is_custom_edited = 0 AND uid IN (SELECT uid FROM inc.hymns);" +
-                    // Insere/atualiza hinos oficiais sem tocar nos hinos marcados com is_custom_edited = 1
-                    "INSERT INTO hymns (collection_id, uid, number, title, norm_title, slide_count, has_chorus, has_final, has_repeats, is_custom_edited, source, sort_order, updated_at) " +
-                    "SELECT c_main.id, ih.uid, ih.number, ih.title, ih.norm_title, ih.slide_count, ih.has_chorus, ih.has_final, ih.has_repeats, 0, ih.source, ih.sort_order, ih.updated_at " +
-                    "FROM inc.hymns ih " +
-                    "JOIN inc.collections ic ON ic.id = ih.collection_id " +
-                    "JOIN collections c_main ON c_main.slug = ic.slug " +
-                    "WHERE ih.uid NOT IN (SELECT uid FROM hymns WHERE is_custom_edited = 1);" +
-                    // Insere os slides correspondentes dos hinos recém-adicionados/atualizados
-                    "INSERT INTO hymn_slides (hymn_id, slide_index, slide_role, slide_label, raw_text, rendered_html, annotations_json, updated_at) " +
-                    "SELECT mh.id, isl.slide_index, isl.slide_role, isl.slide_label, isl.raw_text, isl.rendered_html, isl.annotations_json, isl.updated_at " +
-                    "FROM inc.hymn_slides isl " +
-                    "JOIN inc.hymns ih ON ih.id = isl.hymn_id " +
-                    "JOIN hymns mh ON mh.uid = ih.uid " +
-                    "WHERE mh.is_custom_edited = 0 AND mh.id NOT IN (SELECT DISTINCT hymn_id FROM hymn_slides);" +
-                    // Atualiza metadados do catálogo
-                    "INSERT OR REPLACE INTO app_meta (key, value) SELECT key, value FROM inc.app_meta;" +
-                    "COMMIT;" +
-                    "DETACH DATABASE inc;"
-                );
+                    "WHERE slug IN (SELECT slug FROM inc.collections);");
 
-                if (logger != null) logger.Info("DB_MERGE", "Banco coletanea.db mesclado preservando louvores editados pelo usuário", incomingDbPath);
+                HashSet<string> incColSlugs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                Dictionary<string, long> mainColIdBySlug = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+                IntPtr stIncC = Prepare(db, "SELECT slug FROM inc.collections");
+                try
+                {
+                    while (SqliteNative.sqlite3_step(stIncC) == SqliteNative.SQLITE_ROW)
+                    {
+                        string sl = SqliteNative.ReadUtf8Column(stIncC, 0);
+                        if (!string.IsNullOrEmpty(sl)) incColSlugs.Add(sl);
+                    }
+                }
+                finally { SqliteNative.sqlite3_finalize(stIncC); }
+
+                IntPtr stMainC = Prepare(db, "SELECT id, slug FROM collections");
+                try
+                {
+                    while (SqliteNative.sqlite3_step(stMainC) == SqliteNative.SQLITE_ROW)
+                    {
+                        long cid = SqliteNative.sqlite3_column_int64(stMainC, 0);
+                        string sl = SqliteNative.ReadUtf8Column(stMainC, 1);
+                        if (!string.IsNullOrEmpty(sl)) mainColIdBySlug[sl] = cid;
+                    }
+                }
+                finally { SqliteNative.sqlite3_finalize(stMainC); }
+
+                Dictionary<long, DiffHymnRow> liveById = LoadDbHymnsSnapshot(db, null);
+                Dictionary<long, DiffHymnRow> incById = LoadDbHymnsSnapshot(db, "inc");
+                Dictionary<string, DiffHymnRow> incByUid = new Dictionary<string, DiffHymnRow>(StringComparer.Ordinal);
+                foreach (DiffHymnRow ir in incById.Values)
+                {
+                    if (!string.IsNullOrEmpty(ir.Uid)) incByUid[ir.Uid] = ir;
+                }
+
+                HashSet<string> handledUids = new HashSet<string>(StringComparer.Ordinal);
+                HashSet<long> usedIds = new HashSet<long>(liveById.Keys);
+                long maxId = 0;
+                foreach (long idVal in usedIds) if (idVal > maxId) maxId = idVal;
+
+                foreach (DiffHymnRow lh in liveById.Values)
+                {
+                    bool isProtected = (lh.IsCustomEdited != 0) || string.Equals(lh.Source, "user", StringComparison.OrdinalIgnoreCase);
+                    if (isProtected)
+                    {
+                        handledUids.Add(lh.Uid);
+                        summary.Preserved++;
+                        continue;
+                    }
+
+                    DiffHymnRow incH;
+                    if (incByUid.TryGetValue(lh.Uid, out incH))
+                    {
+                        handledUids.Add(lh.Uid);
+                        if (string.Equals(lh.Fingerprint, incH.Fingerprint, StringComparison.Ordinal))
+                        {
+                            summary.Unchanged++;
+                            continue;
+                        }
+
+                        long targetColId = lh.CollectionId;
+                        long mappedCid;
+                        if (!string.IsNullOrEmpty(incH.CollectionSlug) && mainColIdBySlug.TryGetValue(incH.CollectionSlug, out mappedCid))
+                            targetColId = mappedCid;
+
+                        IntPtr stUpd = Prepare(db,
+                            "UPDATE hymns SET collection_id=?, number=?, title=?, norm_title=?, slide_count=?, " +
+                            "has_chorus=?, has_final=?, has_repeats=?, source=?, sort_order=?, updated_at=? WHERE id=?");
+                        try
+                        {
+                            SqliteNative.sqlite3_bind_int64(stUpd, 1, targetColId);
+                            BindUtf8(stUpd, 2, incH.Number ?? "", allocs);
+                            BindUtf8(stUpd, 3, incH.Title ?? "", allocs);
+                            BindUtf8(stUpd, 4, incH.NormTitle ?? "", allocs);
+                            SqliteNative.sqlite3_bind_int(stUpd, 5, incH.SlideCount);
+                            SqliteNative.sqlite3_bind_int(stUpd, 6, incH.HasChorus);
+                            SqliteNative.sqlite3_bind_int(stUpd, 7, incH.HasFinal);
+                            SqliteNative.sqlite3_bind_int(stUpd, 8, incH.HasRepeats);
+                            BindUtf8(stUpd, 9, string.IsNullOrEmpty(incH.Source) ? "system" : incH.Source, allocs);
+                            SqliteNative.sqlite3_bind_int(stUpd, 10, incH.SortOrder);
+                            BindUtf8(stUpd, 11, incH.UpdatedAt ?? "", allocs);
+                            SqliteNative.sqlite3_bind_int64(stUpd, 12, lh.Id);
+                            SqliteNative.sqlite3_step(stUpd);
+                        }
+                        finally { SqliteNative.sqlite3_finalize(stUpd); }
+
+                        IntPtr stDelSl = Prepare(db, "DELETE FROM hymn_slides WHERE hymn_id=?");
+                        try
+                        {
+                            SqliteNative.sqlite3_bind_int64(stDelSl, 1, lh.Id);
+                            SqliteNative.sqlite3_step(stDelSl);
+                        }
+                        finally { SqliteNative.sqlite3_finalize(stDelSl); }
+
+                        for (int si = 0; si < incH.Slides.Count; si++)
+                        {
+                            DiffSlideRow sl = incH.Slides[si];
+                            IntPtr stInSl = Prepare(db,
+                                "INSERT INTO hymn_slides (hymn_id, slide_index, slide_role, slide_label, raw_text, rendered_html, annotations_json, updated_at) " +
+                                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
+                            try
+                            {
+                                SqliteNative.sqlite3_bind_int64(stInSl, 1, lh.Id);
+                                SqliteNative.sqlite3_bind_int(stInSl, 2, sl.SlideIndex);
+                                BindUtf8(stInSl, 3, sl.Role ?? "verse", allocs);
+                                BindUtf8(stInSl, 4, sl.Label ?? "", allocs);
+                                BindUtf8(stInSl, 5, sl.RawText ?? "", allocs);
+                                BindUtf8(stInSl, 6, sl.RenderedHtml ?? "", allocs);
+                                BindUtf8(stInSl, 7, sl.AnnotationsJson ?? "[]", allocs);
+                                BindUtf8(stInSl, 8, sl.UpdatedAt ?? "", allocs);
+                                SqliteNative.sqlite3_step(stInSl);
+                            }
+                            finally { SqliteNative.sqlite3_finalize(stInSl); }
+                        }
+                        summary.Updated++;
+                    }
+                    else if (removeDeletedOfficial && incColSlugs.Contains(lh.CollectionSlug))
+                    {
+                        IntPtr stDelSl2 = Prepare(db, "DELETE FROM hymn_slides WHERE hymn_id=?");
+                        try
+                        {
+                            SqliteNative.sqlite3_bind_int64(stDelSl2, 1, lh.Id);
+                            SqliteNative.sqlite3_step(stDelSl2);
+                        }
+                        finally { SqliteNative.sqlite3_finalize(stDelSl2); }
+
+                        IntPtr stDelH = Prepare(db, "DELETE FROM hymns WHERE id=?");
+                        try
+                        {
+                            SqliteNative.sqlite3_bind_int64(stDelH, 1, lh.Id);
+                            SqliteNative.sqlite3_step(stDelH);
+                        }
+                        finally { SqliteNative.sqlite3_finalize(stDelH); }
+                        usedIds.Remove(lh.Id);
+                        summary.Removed++;
+                    }
+                    else
+                    {
+                        summary.Preserved++;
+                    }
+                }
+
+                foreach (DiffHymnRow incH in incById.Values)
+                {
+                    if (handledUids.Contains(incH.Uid)) continue;
+                    long targetColId = 0;
+                    if (!string.IsNullOrEmpty(incH.CollectionSlug)) mainColIdBySlug.TryGetValue(incH.CollectionSlug, out targetColId);
+                    if (targetColId <= 0)
+                    {
+                        foreach (long anyCid in mainColIdBySlug.Values) { targetColId = anyCid; break; }
+                    }
+                    if (targetColId <= 0) continue;
+
+                    long newId = (incH.Id > 0 && !usedIds.Contains(incH.Id)) ? incH.Id : (++maxId);
+                    if (newId > maxId) maxId = newId;
+                    usedIds.Add(newId);
+
+                    IntPtr stInsH = Prepare(db,
+                        "INSERT INTO hymns (id, collection_id, uid, number, title, norm_title, slide_count, has_chorus, has_final, has_repeats, is_custom_edited, source, sort_order, updated_at) " +
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)");
+                    try
+                    {
+                        SqliteNative.sqlite3_bind_int64(stInsH, 1, newId);
+                        SqliteNative.sqlite3_bind_int64(stInsH, 2, targetColId);
+                        BindUtf8(stInsH, 3, incH.Uid ?? "", allocs);
+                        BindUtf8(stInsH, 4, incH.Number ?? "", allocs);
+                        BindUtf8(stInsH, 5, incH.Title ?? "", allocs);
+                        BindUtf8(stInsH, 6, incH.NormTitle ?? "", allocs);
+                        SqliteNative.sqlite3_bind_int(stInsH, 7, incH.SlideCount);
+                        SqliteNative.sqlite3_bind_int(stInsH, 8, incH.HasChorus);
+                        SqliteNative.sqlite3_bind_int(stInsH, 9, incH.HasFinal);
+                        SqliteNative.sqlite3_bind_int(stInsH, 10, incH.HasRepeats);
+                        BindUtf8(stInsH, 11, string.IsNullOrEmpty(incH.Source) ? "system" : incH.Source, allocs);
+                        SqliteNative.sqlite3_bind_int(stInsH, 12, incH.SortOrder);
+                        BindUtf8(stInsH, 13, incH.UpdatedAt ?? "", allocs);
+                        SqliteNative.sqlite3_step(stInsH);
+                    }
+                    finally { SqliteNative.sqlite3_finalize(stInsH); }
+
+                    for (int si = 0; si < incH.Slides.Count; si++)
+                    {
+                        DiffSlideRow sl = incH.Slides[si];
+                        IntPtr stInSl = Prepare(db,
+                            "INSERT INTO hymn_slides (hymn_id, slide_index, slide_role, slide_label, raw_text, rendered_html, annotations_json, updated_at) " +
+                            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
+                        try
+                        {
+                            SqliteNative.sqlite3_bind_int64(stInSl, 1, newId);
+                            SqliteNative.sqlite3_bind_int(stInSl, 2, sl.SlideIndex);
+                            BindUtf8(stInSl, 3, sl.Role ?? "verse", allocs);
+                            BindUtf8(stInSl, 4, sl.Label ?? "", allocs);
+                            BindUtf8(stInSl, 5, sl.RawText ?? "", allocs);
+                            BindUtf8(stInSl, 6, sl.RenderedHtml ?? "", allocs);
+                            BindUtf8(stInSl, 7, sl.AnnotationsJson ?? "[]", allocs);
+                            BindUtf8(stInSl, 8, sl.UpdatedAt ?? "", allocs);
+                            SqliteNative.sqlite3_step(stInSl);
+                        }
+                        finally { SqliteNative.sqlite3_finalize(stInSl); }
+                    }
+                    summary.Added++;
+                }
+
+                if (TableExists(db, null, "media_assets") && TableExists(db, "inc", "media_assets"))
+                {
+                    ExecSql(db, "INSERT OR IGNORE INTO media_assets (hash, mime_type, ext, data) SELECT hash, mime_type, ext, data FROM inc.media_assets;");
+                }
+
+                ExecSql(db, "INSERT OR REPLACE INTO app_meta (key, value) SELECT key, value FROM inc.app_meta;");
+                ExecSql(db, "COMMIT;");
+                ExecSql(db, "DETACH DATABASE inc;");
+                summary.DbFilesTouched = 1;
+
+                if (logger != null)
+                {
+                    logger.Info("DB_MERGE",
+                        string.Format("Update incremental em {0}", Path.GetFileName(liveDbPath)),
+                        string.Format("add={0}, upd={1}, rem={2}, pres={3}, unch={4}",
+                            summary.Added, summary.Updated, summary.Removed, summary.Preserved, summary.Unchanged));
+                }
             }
             catch (Exception ex)
             {
                 try { if (db != IntPtr.Zero) ExecSql(db, "ROLLBACK;"); } catch { }
+                summary.Ok = false;
+                summary.Error = ex.Message;
                 if (logger != null) logger.Warn("DB_MERGE", "Falha ao mesclar banco recebido; mantendo banco atual", ex.Message);
             }
             finally
@@ -2385,6 +2834,145 @@ namespace ProjecaoICMDesktop
                 foreach (IntPtr p in allocs) Marshal.FreeHGlobal(p);
                 if (db != IntPtr.Zero) SqliteNative.sqlite3_close_v2(db);
                 Marshal.FreeHGlobal(pPath);
+            }
+            return summary;
+        }
+
+        public List<Dictionary<string, object>> ListDatabaseFiles()
+        {
+            List<Dictionary<string, object>> list = new List<Dictionary<string, object>>();
+            if (!Directory.Exists(_dataDir)) return list;
+            string[] files = Directory.GetFiles(_dataDir, "*.db");
+            Array.Sort(files, StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < files.Length; i++)
+            {
+                string f = files[i];
+                string fn = Path.GetFileName(f);
+                long size = 0;
+                int hymnCnt = 0;
+                string colNames = "";
+                try { size = new FileInfo(f).Length; } catch { }
+                IntPtr p = SqliteNative.AllocUtf8(f);
+                IntPtr db = IntPtr.Zero;
+                try
+                {
+                    if (SqliteNative.sqlite3_open_v2(p, out db, SqliteNative.SQLITE_OPEN_READONLY, IntPtr.Zero) == SqliteNative.SQLITE_OK)
+                    {
+                        IntPtr st1 = Prepare(db, "SELECT COUNT(*) FROM hymns");
+                        try { if (SqliteNative.sqlite3_step(st1) == SqliteNative.SQLITE_ROW) hymnCnt = SqliteNative.sqlite3_column_int(st1, 0); }
+                        finally { SqliteNative.sqlite3_finalize(st1); }
+
+                        List<string> cns = new List<string>();
+                        IntPtr st2 = Prepare(db, "SELECT name FROM collections ORDER BY sort_order ASC");
+                        try { while (SqliteNative.sqlite3_step(st2) == SqliteNative.SQLITE_ROW) cns.Add(SqliteNative.ReadUtf8Column(st2, 0)); }
+                        finally { SqliteNative.sqlite3_finalize(st2); }
+                        colNames = string.Join(", ", cns.ToArray());
+                    }
+                }
+                catch { }
+                finally
+                {
+                    if (db != IntPtr.Zero) SqliteNative.sqlite3_close_v2(db);
+                    Marshal.FreeHGlobal(p);
+                }
+                list.Add(new Dictionary<string, object> {
+                    { "file", fn },
+                    { "sizeBytes", size },
+                    { "hymnCount", hymnCnt },
+                    { "collections", colNames }
+                });
+            }
+            return list;
+        }
+
+        public Dictionary<string, object> MergeLocalDatabaseBytes(string targetKeyOrAuto, byte[] dbBytes, string fileName, bool removeDeletedOfficial, SystemFileLogger logger)
+        {
+            if (dbBytes == null || dbBytes.Length < 100)
+                return new Dictionary<string, object> { { "ok", false }, { "error", "Arquivo .db vazio ou inválido." } };
+
+            string tmpInc = Path.Combine(Path.GetTempPath(), "icm_inc_" + Guid.NewGuid().ToString("N") + ".db");
+            try
+            {
+                File.WriteAllBytes(tmpInc, dbBytes);
+                string resolvedName = null;
+                string tk = (targetKeyOrAuto ?? "auto").Trim().ToLowerInvariant();
+                if (tk != "auto" && tk != "")
+                {
+                    if (tk == "coletanea" || tk == "coletanea.db") resolvedName = "coletanea.db";
+                    else if (tk == "cias_part1.db" || tk == "cias_part1") resolvedName = "cias_part1.db";
+                    else if (tk == "cias_part2.db" || tk == "cias_part2") resolvedName = "cias_part2.db";
+                    else if (tk == "cias_sem_animacao" || tk == "cias_sem_animacao.db") resolvedName = "cias_sem_animacao.db";
+                    else if (tk == "user" || tk == "user_1.db") resolvedName = "user_1.db";
+                    else if (Regex.IsMatch(tk, @"^[a-z0-9_\-]+\.db$")) resolvedName = Path.GetFileName(tk);
+                }
+
+                if (string.IsNullOrEmpty(resolvedName))
+                {
+                    string fnLow = Path.GetFileName(fileName ?? "").ToLowerInvariant();
+                    if (fnLow.StartsWith("cias_part2")) resolvedName = "cias_part2.db";
+                    else if (fnLow.StartsWith("cias_part1")) resolvedName = "cias_part1.db";
+                    else if (fnLow.Contains("sem_animacao") || fnLow.Contains("sem-animacao")) resolvedName = "cias_sem_animacao.db";
+                    else if (fnLow.StartsWith("user_")) resolvedName = fnLow;
+                    else if (fnLow == "coletanea.db") resolvedName = "coletanea.db";
+                }
+
+                if (string.IsNullOrEmpty(resolvedName))
+                {
+                    // Detecta pela tabela collections do arquivo .db enviado
+                    IntPtr pTmp = SqliteNative.AllocUtf8(tmpInc);
+                    IntPtr dbTmp = IntPtr.Zero;
+                    try
+                    {
+                        if (SqliteNative.sqlite3_open_v2(pTmp, out dbTmp, SqliteNative.SQLITE_OPEN_READONLY, IntPtr.Zero) == SqliteNative.SQLITE_OK)
+                        {
+                            IntPtr stS = Prepare(dbTmp, "SELECT slug, is_primary FROM collections LIMIT 1");
+                            try
+                            {
+                                if (SqliteNative.sqlite3_step(stS) == SqliteNative.SQLITE_ROW)
+                                {
+                                    string slug = SqliteNative.ReadUtf8Column(stS, 0).ToLowerInvariant();
+                                    int isPri = SqliteNative.sqlite3_column_int(stS, 1);
+                                    if (isPri == 1 || slug.Contains("coletanea-2027")) resolvedName = "coletanea.db";
+                                    else if (slug.Contains("sem-animacao")) resolvedName = "cias_sem_animacao.db";
+                                    else if (slug.Contains("cias")) resolvedName = "cias_part1.db";
+                                    else resolvedName = "user_1.db";
+                                }
+                            }
+                            finally { SqliteNative.sqlite3_finalize(stS); }
+                        }
+                    }
+                    finally
+                    {
+                        if (dbTmp != IntPtr.Zero) SqliteNative.sqlite3_close_v2(dbTmp);
+                        Marshal.FreeHGlobal(pTmp);
+                    }
+                }
+                if (string.IsNullOrEmpty(resolvedName)) resolvedName = "coletanea.db";
+
+                string targetPath = Path.Combine(_dataDir, resolvedName);
+                DbMergeSummary sum;
+                lock (_dbSync)
+                {
+                    sum = MergeIncomingDatabaseIncremental(targetPath, tmpInc, removeDeletedOfficial, logger);
+                }
+                return new Dictionary<string, object> {
+                    { "ok", sum.Ok },
+                    { "error", sum.Error ?? "" },
+                    { "targetFile", resolvedName },
+                    { "added", sum.Added },
+                    { "updated", sum.Updated },
+                    { "removed", sum.Removed },
+                    { "preserved", sum.Preserved },
+                    { "unchanged", sum.Unchanged }
+                };
+            }
+            catch (Exception ex)
+            {
+                return new Dictionary<string, object> { { "ok", false }, { "error", ex.Message } };
+            }
+            finally
+            {
+                try { if (File.Exists(tmpInc)) File.Delete(tmpInc); } catch { }
             }
         }
     }
@@ -3187,7 +3775,7 @@ namespace ProjecaoICMDesktop
                 XmlNode motionEl = ctn.SelectSingleNode(".//p:animMotion", nsm);
                 if (motionEl != null && motionEl.Attributes["path"] != null)
                 {
-                    MatchCollection nums = Regex.Matches(motionEl.Attributes["path"].Value, @"-?\d+(?:\.\d+)?");
+                    MatchCollection nums = Regex.Matches(motionEl.Attributes["path"].Value, @"-?(?:\d+\.\d+|\.\d+|\d+)(?:[eE][+-]?\d+)?");
                     if (nums.Count >= 4)
                     {
                         double x0, y0, x1, y1;
@@ -3323,7 +3911,7 @@ namespace ProjecaoICMDesktop
                     double wPct = (cx / ctx.Sw) * 100.0;
                     double hPct = (cy / ctx.Sh) * 100.0;
                     string cls = "rich-el rich-pic" + (anim != null ? (" " + anim.ClassName) : "");
-                    string animCss = anim != null ? string.Format(ci, "--icm-delay:{0}ms;--icm-dur:{1}ms;--icm-dx:{2:0.00}%;--icm-dy:{3:0.00}%;", anim.DelayMs, anim.DurMs, anim.DxPct, anim.DyPct) : "";
+                    string animCss = anim != null ? string.Format(ci, "--icm-delay:{0}ms;--icm-dur:{1}ms;--icm-dx:{2:0.0}px;--icm-dy:{3:0.0}px;", anim.DelayMs, anim.DurMs, anim.DxPct * 19.2, anim.DyPct * 10.8) : "";
                     inv = string.Format(ci, "position:absolute;left:{0:0.00}%;top:{1:0.00}%;width:{2:0.00}%;height:{3:0.00}%;{4}object-fit:fill;", lPct, tPct, wPct, hPct, animCss);
                     layersHtml.Append("<img class=\"").Append(cls).Append("\" data-spid=\"").Append(EscapeXmlText(spid)).Append("\" src=\"/api/db/asset?hash=").Append(hash).Append("\" style=\"").Append(inv).Append("\" alt=\"\">");
                 }
@@ -3409,12 +3997,59 @@ namespace ProjecaoICMDesktop
                     RichAnimSpec anim;
                     animMap.TryGetValue(spid, out anim);
                     System.Globalization.CultureInfo ci = System.Globalization.CultureInfo.InvariantCulture;
-                    string cls = "rich-el rich-sp" + (anim != null ? (" " + anim.ClassName) : "");
-                    string animCss = anim != null ? string.Format(ci, "--icm-delay:{0}ms;--icm-dur:{1}ms;--icm-dx:{2:0.00}%;--icm-dy:{3:0.00}%;", anim.DelayMs, anim.DurMs, anim.DxPct, anim.DyPct) : "";
+                    double lPct = (x / ctx.Sw) * 100.0;
+                    double tPct = (y / ctx.Sh) * 100.0;
+                    double wPct = (cx / ctx.Sw) * 100.0;
+                    double hPct = (cy / ctx.Sh) * 100.0;
+                    string animClsName = anim != null ? anim.ClassName : "";
+                    if (hasText && animClsName == "icm-anim-fadeOut") animClsName = "icm-anim-fadeIn";
+                    double dxPx = 0.0, dyPx = 0.0;
+                    bool isLyric = hasText && (fullTxt.Length >= 12 || wPct >= 18.0);
+                    if (anim != null && animClsName == "icm-anim-motion")
+                    {
+                        double endL = lPct + anim.DxPct;
+                        double endT = tPct + anim.DyPct;
+                        bool startsOnScreen = lPct >= -2.0 && lPct <= 96.0 && (lPct + wPct) <= 104.0 && tPct >= -2.0 && tPct <= 96.0 && (tPct + hPct) <= 104.0;
+                        bool endsOffScreen = endL < 0.0 || (endL + wPct) > 100.5 || endT < 0.0 || (endT + hPct) > 100.5;
+                        if (isLyric)
+                        {
+                            if (startsOnScreen && endsOffScreen)
+                            {
+                                wPct = Math.Min(97.0, Math.Max(2.0, wPct));
+                                hPct = Math.Min(97.0, Math.Max(2.0, hPct));
+                                lPct = Math.Max(1.5, Math.Min(98.5 - wPct, lPct));
+                                tPct = Math.Max(1.2, Math.Min(98.5 - hPct, tPct));
+                                animClsName = "icm-anim-fadeIn";
+                            }
+                            else
+                            {
+                                wPct = Math.Min(97.0, Math.Max(2.0, wPct));
+                                hPct = Math.Min(97.0, Math.Max(2.0, hPct));
+                                double safeEndL = Math.Max(1.5, Math.Min(98.5 - wPct, endL));
+                                double safeEndT = Math.Max(1.2, Math.Min(98.5 - hPct, endT));
+                                dxPx = (safeEndL - lPct) * 19.2;
+                                dyPx = (safeEndT - tPct) * 10.8;
+                            }
+                        }
+                        else
+                        {
+                            dxPx = Math.Max(-1720.0, Math.Min(1720.0, anim.DxPct * 19.2));
+                            dyPx = Math.Max(-960.0, Math.Min(960.0, anim.DyPct * 10.8));
+                        }
+                    }
+                    else if (hasText)
+                    {
+                        wPct = Math.Min(97.0, Math.Max(2.0, wPct));
+                        hPct = Math.Min(97.0, Math.Max(2.0, hPct));
+                        lPct = Math.Max(1.5, Math.Min(98.5 - wPct, lPct));
+                        tPct = Math.Max(1.2, Math.Min(98.5 - hPct, tPct));
+                    }
+                    string cls = "rich-el rich-sp" + (!string.IsNullOrEmpty(animClsName) ? (" " + animClsName) : "");
+                    string animCss = anim != null ? string.Format(ci, "--icm-delay:{0}ms;--icm-dur:{1}ms;--icm-dx:{2:0.0}px;--icm-dy:{3:0.0}px;", anim.DelayMs, anim.DurMs, dxPx, dyPx) : "";
                     string shCss = (hasText && string.IsNullOrEmpty(fillCss)) ? "text-shadow:0 3px 10px rgba(0,0,0,0.85),0 0 4px rgba(0,0,0,0.9);" : "";
                     layersHtml.Append(string.Format(ci,
-                        "<div class=\"{0}\" data-spid=\"{1}\" style=\"position:absolute;left:{2:0.00}%;top:{3:0.00}%;width:{4:0.00}%;height:{5:0.00}%;{6}{7}display:flex;flex-direction:column;justify-content:center;padding:6px 12px;box-sizing:border-box;overflow:visible;{8}\">{9}</div>",
-                        cls, EscapeXmlText(spid), (x / ctx.Sw) * 100.0, (y / ctx.Sh) * 100.0, (cx / ctx.Sw) * 100.0, (cy / ctx.Sh) * 100.0, fillCss, shCss, animCss, pHtml.ToString()));
+                        "<div class=\"{0}\" data-spid=\"{1}\" style=\"position:absolute;left:{2:0.00}%;top:{3:0.00}%;width:{4:0.00}%;height:{5:0.00}%;{6}{7}display:flex;flex-direction:column;justify-content:center;padding:6px 12px;box-sizing:border-box;overflow-wrap:break-word;overflow:visible;{8}\">{9}</div>",
+                        cls, EscapeXmlText(spid), lPct, tPct, wPct, hPct, fillCss, shCss, animCss, pHtml.ToString()));
                 }
             }
         }
@@ -4064,6 +4699,16 @@ namespace ProjecaoICMDesktop
 
         public void Start(int preferredPort)
         {
+            try
+            {
+                int workerThreads, ioThreads;
+                ThreadPool.GetMinThreads(out workerThreads, out ioThreads);
+                int targetWorkers = Math.Max(32, Environment.ProcessorCount * 8);
+                if (workerThreads < targetWorkers || ioThreads < 32)
+                    ThreadPool.SetMinThreads(Math.Max(workerThreads, targetWorkers), Math.Max(ioThreads, 32));
+            }
+            catch { }
+
             int maxPort = preferredPort + 10;
             for (int p = preferredPort; p <= maxPort; p++)
             {
@@ -4139,8 +4784,9 @@ namespace ProjecaoICMDesktop
             string remoteAddr = "127.0.0.1";
             try
             {
+                client.NoDelay = true;
                 client.ReceiveTimeout = 30000;
-                client.SendTimeout = 15000;
+                client.SendTimeout = 5000;
                 IPEndPoint ep = client.Client.RemoteEndPoint as IPEndPoint;
                 if (ep != null) remoteAddr = ep.Address.ToString();
                 using (client)
@@ -4601,6 +5247,48 @@ namespace ProjecaoICMDesktop
                 return;
             }
 
+            if (pathName == "/api/db/files" && req.Method == "GET")
+            {
+                if (!isLocalHost)
+                {
+                    SendJson(stream, 403, new Dictionary<string, object> { { "ok", false }, { "error", "Acesso local obrigatório." } });
+                    return;
+                }
+                SendJson(stream, 200, new Dictionary<string, object> {
+                    { "ok", true },
+                    { "files", _hymnDb.ListDatabaseFiles() }
+                });
+                return;
+            }
+
+            if (pathName == "/api/db/merge-local" && req.Method == "POST")
+            {
+                if (!isLocalHost)
+                {
+                    SendJson(stream, 403, new Dictionary<string, object> { { "ok", false }, { "error", "Acesso local obrigatório." } });
+                    return;
+                }
+                try
+                {
+                    string targetDb = req.Query.ContainsKey("target") ? req.Query["target"] : "auto";
+                    string fileName = req.Query.ContainsKey("fileName") ? req.Query["fileName"] : "update.db";
+                    bool removeDel = !req.Query.ContainsKey("removeDeleted") || !string.Equals(req.Query["removeDeleted"], "false", StringComparison.OrdinalIgnoreCase);
+                    byte[] dbBytes = req.BodyBytes;
+                    if (dbBytes == null || dbBytes.Length < 100)
+                    {
+                        SendJson(stream, 400, new Dictionary<string, object> { { "ok", false }, { "error", "Envie o arquivo .db binário via application/octet-stream." } });
+                        return;
+                    }
+                    Dictionary<string, object> mRes = _hymnDb.MergeLocalDatabaseBytes(targetDb, dbBytes, fileName, removeDel, _logger);
+                    SendJson(stream, (mRes.ContainsKey("ok") && (bool)mRes["ok"]) ? 200 : 500, mRes);
+                }
+                catch (Exception ex)
+                {
+                    SendJson(stream, 500, new Dictionary<string, object> { { "ok", false }, { "error", ex.Message } });
+                }
+                return;
+            }
+
             if (pathName == "/api/update/check" && req.Method == "GET")
             {
                 if (!isLocalHost)
@@ -4617,7 +5305,8 @@ namespace ProjecaoICMDesktop
                         { "localSha", chk.LocalSha ?? "" },
                         { "remoteSha", chk.RemoteSha ?? "" },
                         { "message", chk.CommitMessage ?? "" },
-                        { "date", chk.CommitDate ?? "" }
+                        { "date", chk.CommitDate ?? "" },
+                        { "databases", _hymnDb.ListDatabaseFiles() }
                     });
                 }
                 else
@@ -4634,14 +5323,45 @@ namespace ProjecaoICMDesktop
                     SendJson(stream, 403, new Dictionary<string, object> { { "ok", false }, { "error", "Acesso local obrigatório." } });
                     return;
                 }
-                UpdateApplyResult appRes = SystemUpdater.DownloadAndApply(_rootDir, _logger);
+                UpdateSelectionOptions opts = new UpdateSelectionOptions();
+                try
+                {
+                    string rawJson = (req.BodyBytes != null && req.BodyBytes.Length > 0) ? Encoding.UTF8.GetString(req.BodyBytes).Trim() : "";
+                    if (!string.IsNullOrEmpty(rawJson) && rawJson.StartsWith("{"))
+                    {
+                        JavaScriptSerializer js = CreateSerializer();
+                        Dictionary<string, object> b = js.Deserialize<Dictionary<string, object>>(rawJson);
+                        if (b != null)
+                        {
+                            if (b.ContainsKey("updateAppFiles")) opts.UpdateAppFiles = Convert.ToBoolean(b["updateAppFiles"]);
+                            if (b.ContainsKey("updateColetanea")) opts.UpdateColetanea = Convert.ToBoolean(b["updateColetanea"]);
+                            if (b.ContainsKey("updateCiasAnimada")) opts.UpdateCiasAnimada = Convert.ToBoolean(b["updateCiasAnimada"]);
+                            if (b.ContainsKey("updateCiasSemAnimacao")) opts.UpdateCiasSemAnimacao = Convert.ToBoolean(b["updateCiasSemAnimacao"]);
+                            if (b.ContainsKey("updateUserDb")) opts.UpdateUserDb = Convert.ToBoolean(b["updateUserDb"]);
+                            if (b.ContainsKey("removeDeletedOfficial")) opts.RemoveDeletedOfficial = Convert.ToBoolean(b["removeDeletedOfficial"]);
+                        }
+                    }
+                }
+                catch { }
+
+                UpdateApplyResult appRes = SystemUpdater.DownloadAndApply(_rootDir, opts, _logger);
                 if (appRes.Ok)
                 {
+                    Dictionary<string, object> mDict = appRes.MergeSummary != null
+                        ? new Dictionary<string, object> {
+                            { "added", appRes.MergeSummary.Added },
+                            { "updated", appRes.MergeSummary.Updated },
+                            { "removed", appRes.MergeSummary.Removed },
+                            { "preserved", appRes.MergeSummary.Preserved },
+                            { "unchanged", appRes.MergeSummary.Unchanged }
+                        }
+                        : null;
                     SendJson(stream, 200, new Dictionary<string, object> {
                         { "ok", true },
                         { "updatedFiles", appRes.UpdatedFiles },
                         { "sha", appRes.RemoteSha ?? "" },
-                        { "requiresExeSwap", appRes.RequiresExeSwap }
+                        { "requiresExeSwap", appRes.RequiresExeSwap },
+                        { "mergeSummary", mDict }
                     });
                 }
                 else
@@ -4945,20 +5665,49 @@ namespace ProjecaoICMDesktop
             if (snapshot.Count == 0) return;
 
             byte[] frame = BuildSseFrame(eventName, dataObj);
+            List<Stream> asyncTargets = null;
             foreach (Stream s in snapshot)
             {
-                try
+                if (s is NetworkStream)
                 {
-                    lock (s)
+                    if (asyncTargets == null) asyncTargets = new List<Stream>();
+                    asyncTargets.Add(s);
+                }
+                else
+                {
+                    try
                     {
-                        s.Write(frame, 0, frame.Length);
-                        s.Flush();
+                        lock (s)
+                        {
+                            s.Write(frame, 0, frame.Length);
+                            s.Flush();
+                        }
+                    }
+                    catch
+                    {
+                        lock (_sync) { targets.Remove(s); }
                     }
                 }
-                catch
-                {
-                    lock (_sync) { targets.Remove(s); }
-                }
+            }
+            if (asyncTargets != null)
+            {
+                ThreadPool.QueueUserWorkItem(delegate {
+                    foreach (Stream ns in asyncTargets)
+                    {
+                        try
+                        {
+                            lock (ns)
+                            {
+                                ns.Write(frame, 0, frame.Length);
+                                ns.Flush();
+                            }
+                        }
+                        catch
+                        {
+                            lock (_sync) { targets.Remove(ns); }
+                        }
+                    }
+                });
             }
         }
 
@@ -5082,7 +5831,10 @@ namespace ProjecaoICMDesktop
                 relLower.StartsWith("bible" + Path.DirectorySeparatorChar) ||
                 baseName.Contains("jquery") || baseName.Contains("bootstrap") ||
                 baseName.Contains("fontawesome") || baseName == "reveal.js" || baseName == "popper.min.js";
-            string cacheHeader = cacheImmutable ? "Cache-Control: public, max-age=86400\r\n" : "Cache-Control: no-cache\r\n";
+            bool cacheImages = relLower.StartsWith("imagens" + Path.DirectorySeparatorChar);
+            string cacheHeader = cacheImmutable
+                ? "Cache-Control: public, max-age=86400\r\n"
+                : (cacheImages ? "Cache-Control: public, max-age=3600\r\n" : "Cache-Control: no-cache\r\n");
 
             string okHead = "HTTP/1.1 200 OK\r\n" +
                 "Content-Type: " + contentType + "\r\n" +
@@ -5261,7 +6013,8 @@ namespace ProjecaoICMDesktop
                 {
                     int.TryParse(clStr, out contentLength);
                 }
-                int maxBodyBytes = req.PathName.Equals("/api/db/import-pptx", StringComparison.OrdinalIgnoreCase)
+                int maxBodyBytes = (req.PathName.Equals("/api/db/import-pptx", StringComparison.OrdinalIgnoreCase) ||
+                                    req.PathName.Equals("/api/db/merge-local", StringComparison.OrdinalIgnoreCase))
                     ? (192 * 1024 * 1024)
                     : (32 * 1024 * 1024);
                 if (contentLength > maxBodyBytes) contentLength = maxBodyBytes;
@@ -5651,6 +6404,12 @@ namespace ProjecaoICMDesktop
         private readonly Label _lblUpdateStatus;
         private readonly Button _btnCheckUpdate;
         private readonly Button _btnApplyUpdate;
+        private readonly Button _btnLocalDbMerge;
+        private readonly CheckBox _chkUpdApp;
+        private readonly CheckBox _chkUpdCol;
+        private readonly CheckBox _chkUpdCiasAnim;
+        private readonly CheckBox _chkUpdCiasSem;
+        private readonly CheckBox _chkUpdUser;
         private string _currentWifiUrl;
         private string _lastQrUrl;
         private bool _updatingIps;
@@ -5673,7 +6432,7 @@ namespace ProjecaoICMDesktop
             this.MaximizeBox = false;
             this.AutoScaleMode = AutoScaleMode.Dpi;
             this.StartPosition = FormStartPosition.CenterScreen;
-            this.ClientSize = new Size(768, 504);
+            this.ClientSize = new Size(768, 548);
             this.BackColor = Color.FromArgb(14, 24, 48);
             this.ForeColor = Color.White;
             this.Font = new Font("Segoe UI", 9.5f);
@@ -5855,27 +6614,40 @@ namespace ProjecaoICMDesktop
             qrCard.Controls.AddRange(new Control[] { lblQrTitle, qrWrap, _cmbIps, lblQrHint });
             this.Controls.Add(qrCard);
 
-            // Painel inferior exclusivo de Atualização do Servidor (GitHub)
+            // Painel inferior exclusivo de Atualização Seletiva e Incremental (GitHub ou .db Local)
             Panel updatePanel = new Panel();
             updatePanel.Location = new Point(18, 422);
-            updatePanel.Size = new Size(732, 62);
+            updatePanel.Size = new Size(732, 110);
             updatePanel.BackColor = Color.FromArgb(24, 38, 72);
 
             _lblUpdateStatus = new Label();
-            _lblUpdateStatus.Text = "Atualização GitHub (chacalbl4ck/projectionICMv2) — coletanea.db preservado";
-            _lblUpdateStatus.Location = new Point(12, 8);
-            _lblUpdateStatus.Size = new Size(416, 46);
+            _lblUpdateStatus.Text = "Updater Incremental — selecione abaixo quais bancos atualizar (edições/louvores do usuário preservados)";
+            _lblUpdateStatus.Location = new Point(12, 6);
+            _lblUpdateStatus.Size = new Size(708, 22);
             _lblUpdateStatus.ForeColor = Color.FromArgb(203, 213, 225);
             _lblUpdateStatus.Font = new Font("Segoe UI", 8.4f);
             _lblUpdateStatus.TextAlign = ContentAlignment.MiddleLeft;
 
-            _btnCheckUpdate = MakeButton("Checar Atualização", 434, 15, 140, 32, Color.FromArgb(14, 116, 144));
+            _chkUpdApp = MakeCheckBox("Sistema/UI", 12, 33, true);
+            _chkUpdCol = MakeCheckBox("Coletânea Principal", 112, 33, true);
+            _chkUpdCiasAnim = MakeCheckBox("CIAs Animada", 268, 33, false);
+            _chkUpdCiasSem = MakeCheckBox("CIAs Sem Animação", 392, 33, false);
+            _chkUpdUser = MakeCheckBox("Avulsos (user_*.db)", 546, 33, false);
+
+            _btnCheckUpdate = MakeButton("Checar GitHub", 12, 66, 134, 32, Color.FromArgb(14, 116, 144));
             _btnCheckUpdate.Click += delegate { RunCheckUpdateAsync(); };
 
-            _btnApplyUpdate = MakeButton("Atualizar & Reiniciar", 580, 15, 144, 32, Color.FromArgb(21, 128, 61));
+            _btnApplyUpdate = MakeButton("Atualizar Selecionados", 154, 66, 180, 32, Color.FromArgb(21, 128, 61));
             _btnApplyUpdate.Click += delegate { RunApplyUpdateAsync(); };
 
-            updatePanel.Controls.AddRange(new Control[] { _lblUpdateStatus, _btnCheckUpdate, _btnApplyUpdate });
+            _btnLocalDbMerge = MakeButton("Mesclar .db Local...", 342, 66, 166, 32, Color.FromArgb(180, 83, 9));
+            _btnLocalDbMerge.Click += delegate { RunLocalDbMergeDialog(); };
+
+            updatePanel.Controls.AddRange(new Control[] {
+                _lblUpdateStatus,
+                _chkUpdApp, _chkUpdCol, _chkUpdCiasAnim, _chkUpdCiasSem, _chkUpdUser,
+                _btnCheckUpdate, _btnApplyUpdate, _btnLocalDbMerge
+            });
             this.Controls.Add(updatePanel);
 
             // Ícone na bandeja do sistema (System Tray) vinculado a Container + TaskbarCreated
@@ -6171,10 +6943,16 @@ namespace ProjecaoICMDesktop
             }
         }
 
+        private void SetUpdaterButtonsEnabled(bool enabled)
+        {
+            _btnCheckUpdate.Enabled = enabled;
+            _btnApplyUpdate.Enabled = enabled;
+            if (_btnLocalDbMerge != null) _btnLocalDbMerge.Enabled = enabled;
+        }
+
         private void RunCheckUpdateAsync()
         {
-            _btnCheckUpdate.Enabled = false;
-            _btnApplyUpdate.Enabled = false;
+            SetUpdaterButtonsEnabled(false);
             _lblUpdateStatus.ForeColor = Color.FromArgb(251, 191, 36);
             _lblUpdateStatus.Text = "Verificando atualizações no GitHub...";
 
@@ -6184,8 +6962,7 @@ namespace ProjecaoICMDesktop
                 try
                 {
                     this.BeginInvoke((MethodInvoker)delegate {
-                        _btnCheckUpdate.Enabled = true;
-                        _btnApplyUpdate.Enabled = true;
+                        SetUpdaterButtonsEnabled(true);
                         if (!chk.Ok)
                         {
                             _lblUpdateStatus.ForeColor = Color.FromArgb(248, 113, 113);
@@ -6210,20 +6987,41 @@ namespace ProjecaoICMDesktop
 
         private void RunApplyUpdateAsync()
         {
+            UpdateSelectionOptions opts = new UpdateSelectionOptions
+            {
+                UpdateAppFiles = _chkUpdApp == null || _chkUpdApp.Checked,
+                UpdateColetanea = _chkUpdCol == null || _chkUpdCol.Checked,
+                UpdateCiasAnimada = _chkUpdCiasAnim != null && _chkUpdCiasAnim.Checked,
+                UpdateCiasSemAnimacao = _chkUpdCiasSem != null && _chkUpdCiasSem.Checked,
+                UpdateUserDb = _chkUpdUser != null && _chkUpdUser.Checked,
+                RemoveDeletedOfficial = true
+            };
+            if (!opts.UpdateAppFiles && !opts.UpdateColetanea && !opts.UpdateCiasAnimada && !opts.UpdateCiasSemAnimacao && !opts.UpdateUserDb)
+            {
+                MessageBox.Show("Marque pelo menos um item (Sistema ou banco de louvores) para atualizar.", "Updater Incremental", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+
+            List<string> alvoNomes = new List<string>();
+            if (opts.UpdateAppFiles) alvoNomes.Add("Sistema/UI");
+            if (opts.UpdateColetanea) alvoNomes.Add("Coletânea Principal");
+            if (opts.UpdateCiasAnimada) alvoNomes.Add("CIAs Animada");
+            if (opts.UpdateCiasSemAnimacao) alvoNomes.Add("CIAs Sem Animação");
+            if (opts.UpdateUserDb) alvoNomes.Add("Avulsos (user_*.db)");
+
             DialogResult confirm = MessageBox.Show(
-                "Deseja baixar os arquivos mais recentes de chacalbl4ck/projectionICMv2 e reiniciar o sistema?\n\nSeu banco de louvores (coletanea.db), configurações e logs serão preservados.",
-                "Atualizar Sistema",
+                string.Format("Aplicar update incremental em: {0}?\n\nSomente itens novos, alterados ou removidos na origem serão processados; todos os louvores criados ou editados por você serão preservados.", string.Join(", ", alvoNomes.ToArray())),
+                "Atualizar Selecionados",
                 MessageBoxButtons.YesNo,
                 MessageBoxIcon.Question);
             if (confirm != DialogResult.Yes) return;
 
-            _btnCheckUpdate.Enabled = false;
-            _btnApplyUpdate.Enabled = false;
+            SetUpdaterButtonsEnabled(false);
             _lblUpdateStatus.ForeColor = Color.FromArgb(251, 191, 36);
-            _lblUpdateStatus.Text = "Baixando atualização e substituindo arquivos (preservando coletanea.db)...";
+            _lblUpdateStatus.Text = "Baixando e mesclando itens selecionados incrementalmente...";
 
             ThreadPool.QueueUserWorkItem(delegate {
-                UpdateApplyResult appRes = SystemUpdater.DownloadAndApply(_webRoot, _server.Logger);
+                UpdateApplyResult appRes = SystemUpdater.DownloadAndApply(_webRoot, opts, _server.Logger);
                 if (this.IsDisposed || !this.IsHandleCreated) return;
                 try
                 {
@@ -6231,14 +7029,24 @@ namespace ProjecaoICMDesktop
                         if (appRes.Ok)
                         {
                             _lblUpdateStatus.ForeColor = Color.FromArgb(52, 211, 153);
-                            _lblUpdateStatus.Text = string.Format("Atualizado ({0} arquivos). Reiniciando servidor...", appRes.UpdatedFiles);
-                            SystemUpdater.ScheduleRestart(Application.ExecutablePath, _server.Logger);
-                            Application.Exit();
+                            string dbTxt = appRes.MergeSummary != null && appRes.MergeSummary.DbFilesTouched > 0
+                                ? string.Format(" | DB: +{0} ~{1} -{2} (preservados: {3})", appRes.MergeSummary.Added, appRes.MergeSummary.Updated, appRes.MergeSummary.Removed, appRes.MergeSummary.Preserved)
+                                : "";
+                            _lblUpdateStatus.Text = string.Format("Atualizado ({0} arquivo(s){1}).", appRes.UpdatedFiles, dbTxt);
+                            if (opts.UpdateAppFiles || appRes.RequiresExeSwap)
+                            {
+                                SystemUpdater.ScheduleRestart(Application.ExecutablePath, _server.Logger);
+                                Application.Exit();
+                            }
+                            else
+                            {
+                                SetUpdaterButtonsEnabled(true);
+                                MessageBox.Show("Bancos atualizados incrementalmente com sucesso!\n" + _lblUpdateStatus.Text + "\n\nRecarregue a página do painel para ver as alterações.", "Updater Incremental", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                            }
                         }
                         else
                         {
-                            _btnCheckUpdate.Enabled = true;
-                            _btnApplyUpdate.Enabled = true;
+                            SetUpdaterButtonsEnabled(true);
                             _lblUpdateStatus.ForeColor = Color.FromArgb(248, 113, 113);
                             _lblUpdateStatus.Text = "Erro na atualização: " + appRes.Error;
                         }
@@ -6246,6 +7054,80 @@ namespace ProjecaoICMDesktop
                 }
                 catch { }
             });
+        }
+
+        private void RunLocalDbMergeDialog()
+        {
+            using (OpenFileDialog ofd = new OpenFileDialog())
+            {
+                ofd.Title = "Selecionar Banco SQLite (.db) para Update Incremental";
+                ofd.Filter = "Banco SQLite (*.db)|*.db|Todos os arquivos (*.*)|*.*";
+                ofd.InitialDirectory = SqliteHymnRepository.ResolveDataDir(_webRoot);
+                if (ofd.ShowDialog(this) != DialogResult.OK) return;
+
+                string selPath = ofd.FileName;
+                DialogResult remAsk = MessageBox.Show(
+                    "Deseja remover louvores oficiais que tenham sido excluídos nesse arquivo de atualização?\n\n" +
+                    "• SIM: Sincronização completa (adiciona novos, atualiza alterados, remove oficiais ausentes; louvores editados/criados por você continuam intactos).\n" +
+                    "• NÃO: Apenas adiciona novos e atualiza oficiais alterados.\n" +
+                    "• CANCELAR: Aborta a operação.",
+                    "Mesclar Banco Incrementalmente",
+                    MessageBoxButtons.YesNoCancel,
+                    MessageBoxIcon.Question);
+                if (remAsk == DialogResult.Cancel) return;
+                bool removeDeleted = (remAsk == DialogResult.Yes);
+
+                SetUpdaterButtonsEnabled(false);
+                _lblUpdateStatus.ForeColor = Color.FromArgb(251, 191, 36);
+                _lblUpdateStatus.Text = "Mesclando banco local incrementalmente: " + Path.GetFileName(selPath) + "...";
+
+                ThreadPool.QueueUserWorkItem(delegate {
+                    Dictionary<string, object> res;
+                    try
+                    {
+                        byte[] bytes = File.ReadAllBytes(selPath);
+                        res = _server.HymnDb.MergeLocalDatabaseBytes("auto", bytes, Path.GetFileName(selPath), removeDeleted, _server.Logger);
+                    }
+                    catch (Exception ex)
+                    {
+                        res = new Dictionary<string, object> { { "ok", false }, { "error", ex.Message } };
+                    }
+                    if (this.IsDisposed || !this.IsHandleCreated) return;
+                    try
+                    {
+                        this.BeginInvoke((MethodInvoker)delegate {
+                            SetUpdaterButtonsEnabled(true);
+                            if (res.ContainsKey("ok") && (bool)res["ok"])
+                            {
+                                _lblUpdateStatus.ForeColor = Color.FromArgb(52, 211, 153);
+                                string msg = string.Format("Mesclado em {0}: +{1} adicionados, ~{2} atualizados, -{3} removidos, {4} preservados ({5} sem alteração).",
+                                    res["targetFile"], res["added"], res["updated"], res["removed"], res["preserved"], res["unchanged"]);
+                                _lblUpdateStatus.Text = msg;
+                                MessageBox.Show(msg, "Update Incremental Concluído", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                            }
+                            else
+                            {
+                                _lblUpdateStatus.ForeColor = Color.FromArgb(248, 113, 113);
+                                _lblUpdateStatus.Text = "Falha no merge local: " + (res.ContainsKey("error") ? Convert.ToString(res["error"]) : "Erro desconhecido");
+                            }
+                        });
+                    }
+                    catch { }
+                });
+            }
+        }
+
+        private static CheckBox MakeCheckBox(string text, int x, int y, bool checkedByDefault)
+        {
+            CheckBox cb = new CheckBox();
+            cb.Text = text;
+            cb.Location = new Point(x, y);
+            cb.AutoSize = true;
+            cb.Checked = checkedByDefault;
+            cb.ForeColor = Color.FromArgb(226, 232, 240);
+            cb.Font = new Font("Segoe UI", 8.2f);
+            cb.Cursor = Cursors.Hand;
+            return cb;
         }
 
         private static Label MakeSectionLabel(string text, int x, int y)
@@ -6287,8 +7169,71 @@ namespace ProjecaoICMDesktop
             return b;
         }
 
+        private static string FindAppBrowserExecutable()
+        {
+            string[] regExeNames = new string[] { "msedge.exe", "chrome.exe" };
+            for (int i = 0; i < regExeNames.Length; i++)
+            {
+                string sub = @"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\" + regExeNames[i];
+                try
+                {
+                    using (RegistryKey k1 = Registry.LocalMachine.OpenSubKey(sub))
+                    {
+                        string v = k1 != null ? (k1.GetValue(null) as string) : null;
+                        if (!string.IsNullOrEmpty(v) && File.Exists(v)) return v;
+                    }
+                }
+                catch { }
+                try
+                {
+                    using (RegistryKey k2 = Registry.CurrentUser.OpenSubKey(sub))
+                    {
+                        string v = k2 != null ? (k2.GetValue(null) as string) : null;
+                        if (!string.IsNullOrEmpty(v) && File.Exists(v)) return v;
+                    }
+                }
+                catch { }
+            }
+            string pf86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
+            string pf = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+            string lad = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            string[] candidates = new string[] {
+                Path.Combine(pf86, @"Microsoft\Edge\Application\msedge.exe"),
+                Path.Combine(pf, @"Microsoft\Edge\Application\msedge.exe"),
+                Path.Combine(pf, @"Google\Chrome\Application\chrome.exe"),
+                Path.Combine(pf86, @"Google\Chrome\Application\chrome.exe"),
+                Path.Combine(lad, @"Google\Chrome\Application\chrome.exe")
+            };
+            for (int c = 0; c < candidates.Length; c++)
+            {
+                if (!string.IsNullOrEmpty(candidates[c]) && File.Exists(candidates[c])) return candidates[c];
+            }
+            return null;
+        }
+
         public static void LaunchBrowser(string url)
         {
+            LaunchBrowser(url, true);
+        }
+
+        public static void LaunchBrowser(string url, bool asAppWindow)
+        {
+            if (asAppWindow)
+            {
+                try
+                {
+                    string browserExe = FindAppBrowserExecutable();
+                    if (!string.IsNullOrEmpty(browserExe))
+                    {
+                        Process.Start(new ProcessStartInfo(browserExe, "--app=\"" + url + "\" --new-window")
+                        {
+                            UseShellExecute = false
+                        });
+                        return;
+                    }
+                }
+                catch { }
+            }
             try
             {
                 Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
@@ -6611,10 +7556,10 @@ namespace ProjecaoICMDesktop
                     string[] requiredDeps = new string[] {
                         "index.html", "view.html", "obs.html", "controle.html",
                         "bible/acf.js", "bible/nvi.js",
-                        "css/bootstrap.min.css", "css/fa-svg-with-js.css", "css/perfect-scrollbar.css",
+                        "css/bootstrap.min.css", "css/fa-svg-with-js.css",
                         "css/reveal.css", "css/style.css", "css/view.css",
                         "js/jquery-3.3.1.min.js", "js/popper.min.js", "js/bootstrap.min.js",
-                        "js/fontawesome-all.min.js", "js/perfect-scrollbar.js", "js/reveal.js",
+                        "js/fontawesome-all.min.js", "js/reveal.js",
                         "js/bible.js", "js/core.js", "js/modules/storage.js", "js/modules/hymn_editor.js",
                         "fontes/fonts.css", "imagens/ProjecaoICM.ico", "imagens/madeira_bg.jpg"
                     };
@@ -6734,6 +7679,11 @@ namespace ProjecaoICMDesktop
                     AssertTrue(SystemUpdater.IsPreservedRelativePath("projecao_icm_log.txt"), "projecao_icm_log.txt deveria ser preservado");
                     AssertTrue(!SystemUpdater.IsPreservedRelativePath("index.html"), "index.html deve ser atualizável");
 
+                    UpdateSelectionOptions selOnlyCias = new UpdateSelectionOptions { UpdateAppFiles = false, UpdateColetanea = false, UpdateCiasAnimada = true };
+                    AssertTrue(!SystemUpdater.ShouldProcessUpdateEntry("index.html", selOnlyCias), "Update seletivo não deve atualizar index.html quando desmarcado");
+                    AssertTrue(!SystemUpdater.ShouldProcessUpdateEntry("data/coletanea.db", selOnlyCias), "Update seletivo não deve atualizar coletanea.db quando desmarcado");
+                    AssertTrue(SystemUpdater.ShouldProcessUpdateEntry("data/cias_part1.db", selOnlyCias), "Update seletivo deve atualizar cias_part1.db quando marcado");
+
                     string recycleLogDir = Path.Combine(tempRoot, "recycle_test");
                     SystemFileLogger expLogger = new SystemFileLogger(recycleLogDir);
                     Directory.CreateDirectory(recycleLogDir);
@@ -6766,6 +7716,51 @@ namespace ProjecaoICMDesktop
                         dbSrv.PersistAppDataSettings = false;
                         string rCat = DispatchMockHttp(dbSrv, "GET", "/api/db/catalog", "127.0.0.1", null, null, false);
                         AssertTrue(rCat.StartsWith("HTTP/1.1 200") && rCat.Contains("Coletânea Principal"), "GET /api/db/catalog falhou");
+                        string rDbFiles = DispatchMockHttp(dbSrv, "GET", "/api/db/files", "127.0.0.1", null, null, false);
+                        AssertTrue(rDbFiles.StartsWith("HTTP/1.1 200") && rDbFiles.Contains("coletanea.db"), "GET /api/db/files falhou");
+
+                        // Testa update incremental (preserva custom/editado, adiciona novo, remove ausente)
+                        string incTestRoot = Path.Combine(tempRoot, "inc_test");
+                        Directory.CreateDirectory(Path.Combine(incTestRoot, "data"));
+                        SqliteHymnRepository.ForceDataDirForTests = Path.Combine(incTestRoot, "data");
+                        SqliteHymnRepository incRepo = new SqliteHymnRepository(incTestRoot);
+                        incRepo.ImportOfficialHymnsList(new List<Dictionary<string, object>> {
+                            new Dictionary<string, object> {
+                                { "uid", "2027-001" }, { "number", "1" }, { "title", "001 - O SENHOR É O MEU PASTOR" },
+                                { "slides", new List<Dictionary<string, object>> { new Dictionary<string, object> { { "role", "verse" }, { "label", "" }, { "rawText", "O SENHOR É O MEU PASTOR" }, { "renderedHtml", "O SENHOR É O MEU PASTOR" }, { "annotations", new List<object>() } } } }
+                            },
+                            new Dictionary<string, object> {
+                                { "uid", "u-new" }, { "number", "2" }, { "title", "002 - ADICIONADO" },
+                                { "slides", new List<Dictionary<string, object>> { new Dictionary<string, object> { { "role", "verse" }, { "label", "" }, { "rawText", "NOVO HINO" }, { "renderedHtml", "NOVO HINO" }, { "annotations", new List<object>() } } } }
+                            },
+                            new Dictionary<string, object> {
+                                { "uid", "u-custom" }, { "number", "3" }, { "title", "003 - OFICIAL NOVO" },
+                                { "slides", new List<Dictionary<string, object>> { new Dictionary<string, object> { { "role", "verse" }, { "label", "" }, { "rawText", "VERSAO OFICIAL" }, { "renderedHtml", "VERSAO OFICIAL" }, { "annotations", new List<object>() } } } }
+                            }
+                        }, "2027", false);
+
+                        SqliteHymnRepository.ForceDataDirForTests = Path.Combine(tempRoot, "data");
+                        string incDbPath = Path.Combine(incTestRoot, "data", "coletanea.db");
+                        seedRepo.ImportOfficialHymnsList(new List<Dictionary<string, object>> {
+                            new Dictionary<string, object> {
+                                { "uid", "u-custom" }, { "number", "3" }, { "title", "003 - OFICIAL ANTIGO" },
+                                { "slides", new List<Dictionary<string, object>> { new Dictionary<string, object> { { "role", "verse" }, { "label", "" }, { "rawText", "VERSAO ANTIGA" }, { "renderedHtml", "VERSAO ANTIGA" }, { "annotations", new List<object>() } } } }
+                            },
+                            new Dictionary<string, object> {
+                                { "uid", "u-del" }, { "number", "9" }, { "title", "009 - REMOVIDO" },
+                                { "slides", new List<Dictionary<string, object>> { new Dictionary<string, object> { { "role", "verse" }, { "label", "" }, { "rawText", "PARA REMOVER" }, { "renderedHtml", "PARA REMOVER" }, { "annotations", new List<object>() } } } }
+                            }
+                        }, "2027", false);
+                        Dictionary<string, object> custObj = seedRepo.GetHymn(0, "u-custom");
+                        long custId = custObj != null ? Convert.ToInt64(custObj["id"]) : 0;
+                        seedRepo.SaveHymn(new Dictionary<string, object> {
+                            { "id", custId }, { "collectionId", 1 }, { "uid", "u-custom" }, { "title", "003 - EDITADO PELO USUARIO" },
+                            { "slides", new List<Dictionary<string, object>> { new Dictionary<string, object> { { "role", "verse" }, { "rawText", "MINHA LETRA EDITADA" }, { "renderedHtml", "MINHA LETRA EDITADA" }, { "annotations", new List<object>() } } } }
+                        });
+                        DbMergeSummary incSum = SqliteHymnRepository.MergeIncomingDatabaseIncremental(tempColetanea, incDbPath, true, null);
+                        AssertTrue(incSum.Ok && incSum.Added >= 1 && incSum.Removed >= 1 && incSum.Unchanged >= 1 && incSum.Preserved >= 1,
+                            string.Format("Update incremental falhou nos contadores: ok={0} add={1} upd={2} rem={3} pres={4} unch={5} err={6}",
+                                incSum.Ok, incSum.Added, incSum.Updated, incSum.Removed, incSum.Preserved, incSum.Unchanged, incSum.Error));
                         string rHymn = DispatchMockHttp(dbSrv, "GET", "/api/db/hymn?id=1", "127.0.0.1", null, null, false);
                         AssertTrue(rHymn.StartsWith("HTTP/1.1 200") && rHymn.Contains("\"slides\""), "GET /api/db/hymn falhou");
                         string saveBody = "{\"collectionId\":1,\"title\":\"999 - LOUVOR TESTE SQLITE\",\"slides\":[{\"role\":\"verse\",\"rawText\":\"LINHA 1\\nLINHA 2\",\"renderedHtml\":\"LINHA 1<br>LINHA 2\",\"annotations\":[{\"kind\":\"bis\",\"label\":\"BIS\",\"lineStart\":0,\"lineEnd\":1,\"small\":true}]}]}";

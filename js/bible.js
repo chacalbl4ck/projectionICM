@@ -203,7 +203,7 @@ function biblePreView(){
 
 $('#addBibleToProjection').click(function(){
   var activeInfo = (typeof obterInfoSlideAtivo === 'function') ? obterInfoSlideAtivo(projecaoAtiva) : null;
-  var biblia = { b: bookSelected, c: chapterSelected, from: fromSelected, to: toSelected, type: "b" }
+  var biblia = { b: bookSelected, c: chapterSelected, from: fromSelected, to: toSelected, type: "b", version: bibleversion };
   projecao.push(biblia);
   reloadProjectionList(activeInfo);
 });  
@@ -746,6 +746,31 @@ function invalidarCacheBuscaBiblica(versao) {
   }
 }
 
+function BibleSearchEntry(b, bookName, c, chapterNum, v, verseNum, text, normRef) {
+  this.b = b;
+  this.bookName = bookName;
+  this.c = c;
+  this.chapterNum = chapterNum;
+  this.v = v;
+  this.verseNum = verseNum;
+  this.text = text;
+  this.normRef = normRef;
+  this._normText = null;
+}
+
+Object.defineProperty(BibleSearchEntry.prototype, 'normText', {
+  enumerable: true,
+  get: function() {
+    if (this._normText === null) {
+      this._normText = normalizarTextoBuscaBiblica(this.text);
+    }
+    return this._normText;
+  },
+  set: function(val) {
+    this._normText = val;
+  }
+});
+
 function obterIndiceBuscaBiblia(versao) {
   var v = (versao === 'nvi') ? 'nvi' : 'acf';
   if (bibleSearchIndex[v]) return bibleSearchIndex[v];
@@ -761,19 +786,16 @@ function obterIndiceBuscaBiblia(versao) {
     for (var c = 0; c < chaps.length; c++) {
       var verses = chaps[c] || [];
       for (var vIdx = 0; vIdx < verses.length; vIdx++) {
-        var text = verses[vIdx] || "";
-        var normText = normalizarTextoBuscaBiblica(text);
-        index.push({
-          b: b,
-          c: c,
-          v: vIdx,
-          bookName: bName,
-          chapterNum: c + 1,
-          verseNum: vIdx + 1,
-          text: text,
-          normText: normText,
-          normRef: normBName + " " + (c + 1) + " " + (vIdx + 1)
-        });
+        index.push(new BibleSearchEntry(
+          b,
+          bName,
+          c,
+          c + 1,
+          vIdx,
+          vIdx + 1,
+          verses[vIdx] || "",
+          normBName + " " + (c + 1) + " " + (vIdx + 1)
+        ));
       }
     }
   }
@@ -958,7 +980,7 @@ function executarBuscaBiblia() {
       var matchesAll = true;
       for (var t = 0; t < terms.length; t++) {
         var term = terms[t];
-        if (!item.normText.includes(term) && !item.normRef.includes(term)) {
+        if (!item.normRef.includes(term) && !item.normText.includes(term)) {
           matchesAll = false;
           break;
         }
@@ -1037,7 +1059,7 @@ function inicializarBuscaBiblicaUI() {
     var to = parseInt($(this).attr('data-to'), 10);
     var $btn = $(this);
 
-    var biblia = { b: b, c: c, from: from, to: to, type: "b" };
+    var biblia = { b: b, c: c, from: from, to: to, type: "b", version: bibleversion };
     if (typeof projecao !== 'undefined') {
       var activeInfo = (typeof obterInfoSlideAtivo === 'function') ? obterInfoSlideAtivo(projecaoAtiva) : null;
       projecao.push(biblia);

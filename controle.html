@@ -1072,6 +1072,9 @@
               connBadge.className = 'badge badge-success';
               connBadge.textContent = 'Wi-Fi Conectado';
               sendCommand({ type: 'REQUEST_STATE' });
+              if (!currentLibrary || ((currentLibrary.songs || []).length === 0 && (currentLibrary.media || []).length === 0)) {
+                sendCommand({ type: 'REQUEST_LIBRARY' });
+              }
             });
             sseSource.addEventListener('error', function() {
               connBadge.className = 'badge badge-warning';
