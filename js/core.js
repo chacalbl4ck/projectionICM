@@ -1167,15 +1167,79 @@ $(document).ready(function() {
         }
     });
 
+    window.atualizarBadgeSistemaInfo = function(info) {
+        if (!info || !info.commit) return;
+        var shortCommit = String(info.commit).trim();
+        var fullCommit = String(info.commitFull || shortCommit).trim();
+        var branch = String(info.branch || 'main').trim();
+        var runtimeLabel = info.runtime === 'desktop-csharp'
+            ? 'Desktop Windows (C#)'
+            : (info.runtime === 'node' ? 'Servidor Node.js' : 'Arquivo Local');
+
+        var badge = $('#navCommitBadge');
+        if (badge.length) {
+            badge.text(shortCommit)
+                .attr('title', 'Versão ' + (info.version || '3.0') + ' • Commit: ' + fullCommit + ' (' + branch + ') • ' + runtimeLabel)
+                .show();
+        }
+
+        var aboutCommitEl = $('#aboutCommitHash');
+        if (aboutCommitEl.length) {
+            if (/^[0-9a-f]{7,40}$/i.test(fullCommit)) {
+                aboutCommitEl.html('<a href="https://github.com/chacalbl4ck/projectionICMv2/commit/' + fullCommit + '" target="_blank" rel="noopener noreferrer" class="text-warning font-weight-bold">' + shortCommit + '</a> <span class="text-muted">(' + fullCommit.slice(0, 12) + '…)</span>');
+            } else {
+                aboutCommitEl.text(shortCommit);
+            }
+            $('#aboutGitBranch').text(branch);
+            $('#aboutRuntimeEnv').text(runtimeLabel);
+        }
+    };
+
+    function carregarInfoSistemaSeNecessario(forcar) {
+        if (window.APP_SYSTEM_INFO && !forcar) {
+            window.atualizarBadgeSistemaInfo(window.APP_SYSTEM_INFO);
+            return;
+        }
+        if (window.location && window.location.protocol && window.location.protocol.indexOf('http') === 0) {
+            fetch('/api/info', { cache: 'no-store' })
+                .then(function(r) { return r.json(); })
+                .then(function(d) {
+                    if (d && d.ok) {
+                        window.APP_SYSTEM_INFO = d;
+                        window.atualizarBadgeSistemaInfo(d);
+                    }
+                })
+                .catch(function() {});
+        }
+    }
+    carregarInfoSistemaSeNecessario(false);
+
     $("#btnAbout").click(function(){
         var title = '<i class="fas fa-info-circle mr-1"></i> Sobre o Projeção ICM';
         $('#modalNotImplemented .modal-content').addClass('text-light bg-dark');
         $('#modalNotImplemented .modal-header .close').addClass('text-light');
         $('#modalNotImplemented > .modal-dialog > .modal-content > .modal-header > h5').html(title);
+        var sysInfo = window.APP_SYSTEM_INFO || {};
+        var isHttp = window.location && window.location.protocol && window.location.protocol.indexOf('http') === 0;
+        var initialCommit = sysInfo.commit || (isHttp ? 'Carregando...' : 'local (arquivo)');
+        var initialBranch = sysInfo.branch || '-';
+        var initialEnv = sysInfo.runtime === 'desktop-csharp'
+            ? 'Desktop Windows (C#)'
+            : (sysInfo.runtime === 'node' ? 'Servidor Node.js' : (isHttp ? 'Servidor Local' : 'Navegador Local (file://)'));
         var bodyHtml = `
           <div class="p-1">
             <h5 class="text-warning mb-2"><i class="fas fa-desktop mr-1"></i> Projeção ICM HTML5 <span class="badge badge-warning text-dark ml-1">v3.0</span></h5>
             <p class="mb-3 text-light">Sistema avançado de projeção e transmissão de louvores, textos bíblicos e avisos para cultos.</p>
+
+            <div class="card bg-secondary text-light p-2 px-3 mb-3 border-0 small">
+              <p class="mb-1 font-weight-bold text-info"><i class="fas fa-microchip mr-1"></i> Informações do Sistema</p>
+              <div class="d-flex justify-content-between flex-wrap" style="gap: 6px;">
+                <span><strong>Versão:</strong> v${sysInfo.version || '3.0'}</span>
+                <span><strong>Commit:</strong> <code id="aboutCommitHash" class="text-warning">${initialCommit}</code></span>
+                <span><strong>Branch:</strong> <span id="aboutGitBranch">${initialBranch}</span></span>
+                <span><strong>Ambiente:</strong> <span id="aboutRuntimeEnv">${initialEnv}</span></span>
+              </div>
+            </div>
 
             <div class="alert alert-warning text-dark p-2 mb-3 small border-0" role="alert">
               <p class="mb-1 font-weight-bold"><i class="fas fa-exclamation-triangle mr-1"></i> Aviso Importante:</p>
@@ -1210,6 +1274,7 @@ $(document).ready(function() {
         `;
         $('#modalNotImplemented > .modal-dialog > .modal-content > .modal-body').html(bodyHtml);
         $('#modalNotImplemented').modal('show');
+        carregarInfoSistemaSeNecessario(!window.APP_SYSTEM_INFO);
     });
 
     // ==========================================

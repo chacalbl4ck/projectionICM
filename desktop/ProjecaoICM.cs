@@ -33,6 +33,171 @@ using Microsoft.Win32;
 
 namespace ProjecaoICMDesktop
 {
+    public class AppBuildInfo
+    {
+        public string Version = "3.0";
+        public string Commit = "local";
+        public string CommitFull = "";
+        public string Branch = "main";
+        public string Source = "embedded";
+    }
+
+    public static class BuildInfoResolver
+    {
+        private static readonly object _lock = new object();
+        private static AppBuildInfo _cached;
+        private static string _cachedRoot;
+
+        public static AppBuildInfo GetBuildInfo(string webRoot)
+        {
+            lock (_lock)
+            {
+                if (_cached != null && string.Equals(_cachedRoot ?? "", webRoot ?? "", StringComparison.OrdinalIgnoreCase))
+                {
+                    return _cached;
+                }
+                AppBuildInfo info = TryResolveFromGit(webRoot) ?? TryResolveFromJson(webRoot) ?? TryResolveFromAssembly();
+                if (info == null) info = new AppBuildInfo();
+                _cached = info;
+                _cachedRoot = webRoot ?? "";
+                return info;
+            }
+        }
+
+        private static bool IsHexSha(string val)
+        {
+            if (string.IsNullOrEmpty(val) || val.Length < 7 || val.Length > 64) return false;
+            for (int i = 0; i < val.Length; i++)
+            {
+                char c = val[i];
+                bool ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+                if (!ok) return false;
+            }
+            return true;
+        }
+
+        private static AppBuildInfo TryResolveFromGit(string webRoot)
+        {
+            List<string> seeds = new List<string>();
+            try { seeds.Add(AppDomain.CurrentDomain.BaseDirectory); } catch { }
+            try { seeds.Add(Environment.CurrentDirectory); } catch { }
+            if (!string.IsNullOrEmpty(webRoot)) seeds.Add(webRoot);
+
+            HashSet<string> visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string seed in seeds)
+            {
+                if (string.IsNullOrEmpty(seed)) continue;
+                try
+                {
+                    DirectoryInfo dir = new DirectoryInfo(seed);
+                    for (int depth = 0; dir != null && depth < 4; depth++, dir = dir.Parent)
+                    {
+                        if (!visited.Add(dir.FullName)) continue;
+                        string gitDir = Path.Combine(dir.FullName, ".git");
+                        string headPath = Path.Combine(gitDir, "HEAD");
+                        if (!File.Exists(headPath)) continue;
+
+                        string headRaw = File.ReadAllText(headPath, Encoding.UTF8).Trim();
+                        string sha = "";
+                        string branch = "main";
+                        if (headRaw.StartsWith("ref:", StringComparison.OrdinalIgnoreCase))
+                        {
+                            string refRel = headRaw.Substring(4).Trim().Replace('/', Path.DirectorySeparatorChar);
+                            string refNorm = headRaw.Substring(4).Trim();
+                            if (refNorm.StartsWith("refs/heads/", StringComparison.OrdinalIgnoreCase))
+                                branch = refNorm.Substring("refs/heads/".Length);
+                            string refFile = Path.Combine(gitDir, refRel);
+                            if (File.Exists(refFile))
+                            {
+                                sha = File.ReadAllText(refFile, Encoding.UTF8).Trim();
+                            }
+                            else
+                            {
+                                string packed = Path.Combine(gitDir, "packed-refs");
+                                if (File.Exists(packed))
+                                {
+                                    foreach (string line in File.ReadAllLines(packed, Encoding.UTF8))
+                                    {
+                                        if (string.IsNullOrEmpty(line) || line.StartsWith("#") || line.StartsWith("^")) continue;
+                                        string[] parts = line.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+                                        if (parts.Length >= 2 && string.Equals(parts[1].Trim(), refNorm, StringComparison.Ordinal))
+                                        {
+                                            sha = parts[0].Trim();
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        else if (IsHexSha(headRaw))
+                        {
+                            sha = headRaw;
+                            branch = "detached";
+                        }
+
+                        if (IsHexSha(sha))
+                        {
+                            return new AppBuildInfo {
+                                Version = "3.0",
+                                Commit = sha.Substring(0, 7).ToLowerInvariant(),
+                                CommitFull = sha.ToLowerInvariant(),
+                                Branch = branch,
+                                Source = "git"
+                            };
+                        }
+                    }
+                }
+                catch { }
+            }
+            return null;
+        }
+
+        private static AppBuildInfo TryResolveFromJson(string webRoot)
+        {
+            if (string.IsNullOrEmpty(webRoot)) return null;
+            try
+            {
+                string jsonPath = Path.Combine(webRoot, "build_info.json");
+                if (!File.Exists(jsonPath)) return null;
+                JavaScriptSerializer js = new JavaScriptSerializer();
+                Dictionary<string, object> d = js.Deserialize<Dictionary<string, object>>(File.ReadAllText(jsonPath, Encoding.UTF8));
+                if (d == null) return null;
+                AppBuildInfo info = new AppBuildInfo { Source = "build_info.json" };
+                if (d.ContainsKey("version") && d["version"] != null) info.Version = d["version"].ToString();
+                if (d.ContainsKey("commit") && d["commit"] != null) info.Commit = d["commit"].ToString();
+                if (d.ContainsKey("commitFull") && d["commitFull"] != null) info.CommitFull = d["commitFull"].ToString();
+                if (d.ContainsKey("branch") && d["branch"] != null) info.Branch = d["branch"].ToString();
+                return info;
+            }
+            catch { return null; }
+        }
+
+        private static AppBuildInfo TryResolveFromAssembly()
+        {
+            try
+            {
+                object[] attrs = typeof(BuildInfoResolver).Assembly.GetCustomAttributes(typeof(AssemblyInformationalVersionAttribute), false);
+                if (attrs != null && attrs.Length > 0)
+                {
+                    string raw = ((AssemblyInformationalVersionAttribute)attrs[0]).InformationalVersion ?? "";
+                    string[] parts = raw.Split('+');
+                    if (parts.Length >= 2 && !string.IsNullOrEmpty(parts[1]))
+                    {
+                        return new AppBuildInfo {
+                            Version = string.IsNullOrEmpty(parts[0]) ? "3.0" : parts[0],
+                            Commit = parts[1],
+                            CommitFull = parts.Length >= 3 ? parts[2] : parts[1],
+                            Branch = parts.Length >= 4 ? parts[3] : "main",
+                            Source = "assembly"
+                        };
+                    }
+                }
+            }
+            catch { }
+            return null;
+        }
+    }
+
     public class ServerSettings
     {
         public int Port = 3000;
@@ -4817,8 +4982,15 @@ namespace ProjecaoICMDesktop
                 }
                 lock (_sync)
                 {
+                    AppBuildInfo bi = BuildInfoResolver.GetBuildInfo(_rootDir);
                     SendJson(stream, 200, new Dictionary<string, object> {
                         { "ok", true },
+                        { "version", bi.Version },
+                        { "commit", bi.Commit },
+                        { "commitFull", bi.CommitFull },
+                        { "branch", bi.Branch },
+                        { "buildSource", bi.Source },
+                        { "runtime", "desktop-csharp" },
                         { "port", _port },
                         { "ips", ObterIpsLocais().ToArray() },
                         { "pin", _accessPin },
@@ -6424,8 +6596,9 @@ namespace ProjecaoICMDesktop
         {
             _server = server;
             _webRoot = webRoot;
+            AppBuildInfo bi = BuildInfoResolver.GetBuildInfo(_webRoot);
 
-            this.Text = "Projeção ICM v3.0";
+            this.Text = "Projeção ICM v" + bi.Version + " (" + bi.Commit + ")";
             this.Icon = appIcon;
             this.ShowInTaskbar = true;
             this.FormBorderStyle = FormBorderStyle.FixedSingle;
@@ -6451,7 +6624,7 @@ namespace ProjecaoICMDesktop
             if (appIcon != null) picLogo.Image = appIcon.ToBitmap();
 
             Label lblTitle = new Label();
-            lblTitle.Text = "Projeção ICM HTML5  v3.0";
+            lblTitle.Text = string.Format("Projeção ICM HTML5  v{0}  •  commit {1}", bi.Version, bi.Commit);
             lblTitle.Font = new Font("Segoe UI", 13.5f, FontStyle.Bold);
             lblTitle.ForeColor = Color.FromArgb(251, 191, 36);
             lblTitle.AutoSize = true;
@@ -7579,7 +7752,7 @@ namespace ProjecaoICMDesktop
                         AssertTrue(r1.StartsWith("HTTP/1.1 403"), "/api/info remoto deveria retornar 403");
 
                         string r2 = DispatchMockHttp(srv, "GET", "/api/info", "127.0.0.1", null, null, false);
-                        AssertTrue(r2.StartsWith("HTTP/1.1 200") && r2.Contains("\"pin\":\"4242\""), "/api/info local invalido");
+                        AssertTrue(r2.StartsWith("HTTP/1.1 200") && r2.Contains("\"pin\":\"4242\"") && r2.Contains("\"commit\":"), "/api/info local invalido");
 
                         string r3 = DispatchMockHttp(srv, "GET", "/api/remote-check?pin=0000", "192.168.1.50", null, null, false);
                         AssertTrue(r3.StartsWith("HTTP/1.1 401"), "PIN errado deveria retornar 401");

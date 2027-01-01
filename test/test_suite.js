@@ -1407,6 +1407,16 @@ runTest('Remoção de arquivos e dependências antigas não utilizadas', () => {
   });
   const csCode = fs.readFileSync(path.join(root, 'desktop', 'ProjecaoICM.cs'), 'utf8');
   assert(!csCode.includes('perfect-scrollbar'), 'ProjecaoICM.cs não deve exigir perfect-scrollbar no --self-test');
+  assert(csCode.includes('BuildInfoResolver') && csCode.includes('"commit"'), 'ProjecaoICM.cs deve expor o commit nas informações do sistema');
+
+  const srvCode = fs.readFileSync(path.join(root, 'server.js'), 'utf8');
+  assert(srvCode.includes('resolveGitBuildInfo') && srvCode.includes('commit: buildInfo.commit'), 'server.js deve retornar commit em /api/info');
+
+  const indexHtml = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+  assert(indexHtml.includes('id="navCommitBadge"'), 'Navbar deve exibir badge do commit em execução');
+
+  const coreJs = fs.readFileSync(path.join(root, 'js', 'core.js'), 'utf8');
+  assert(coreJs.includes('Informações do Sistema') && coreJs.includes('aboutCommitHash'), 'Modal Sobre deve exibir Informações do Sistema com commit');
 });
 
 console.log('\n==================================================');

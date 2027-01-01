@@ -18,8 +18,38 @@ if (!fwDir) {
 }
 const csc = path.join(fwDir, 'csc.exe');
 
+function resolveGitMeta(repoDir) {
+    let commitFull = '';
+    let branch = '';
+    try {
+        commitFull = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repoDir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    } catch (e) {}
+    try {
+        branch = execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: repoDir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    } catch (e) {}
+    if (!commitFull && process.env.GITHUB_SHA) {
+        commitFull = String(process.env.GITHUB_SHA).trim();
+    }
+    if (!branch && process.env.GITHUB_REF_NAME) {
+        branch = String(process.env.GITHUB_REF_NAME).trim();
+    }
+    const shortCommit = commitFull ? commitFull.slice(0, 7) : 'local';
+    return {
+        version: '3.0',
+        commit: shortCommit,
+        commitFull: commitFull || shortCommit,
+        branch: branch || 'main',
+        builtAt: new Date().toISOString()
+    };
+}
+
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'icm_build_'));
 try {
+    const buildMeta = resolveGitMeta(root);
+    const buildInfoJsonPath = path.join(tmpDir, 'build_info.json');
+    fs.writeFileSync(buildInfoJsonPath, JSON.stringify(buildMeta, null, 2), 'utf8');
+    console.log('Commit identificado para build:', buildMeta.commit, '(' + buildMeta.branch + ')');
+
     // 1) Compila e executa Gerar_Icone_ICM.cs para garantir imagens/ProjecaoICM.ico atualizado
     const icoExe = path.join(tmpDir, 'gerar_ico.exe');
     const icoPath = path.join(root, 'imagens', 'ProjecaoICM.ico');
@@ -45,6 +75,7 @@ try {
         '  static void Main(string[] args) {',
         '    string root = Path.GetFullPath(args[0]);',
         '    string outZip = args[1];',
+        '    string buildInfoFile = args.Length > 2 ? args[2] : "";',
         '    string[] rootFiles = new string[] { "index.html", "view.html", "obs.html", "controle.html" };',
         '    string[] dirs = new string[] { "bible", "css", "data", "fontes", "imagens", "js" };',
         '    using (FileStream fs = new FileStream(outZip, FileMode.Create))',
@@ -52,6 +83,9 @@ try {
         '      foreach (string rf in rootFiles) {',
         '        string p = Path.Combine(root, rf);',
         '        if (File.Exists(p)) zip.CreateEntryFromFile(p, rf, CompressionLevel.Optimal);',
+        '      }',
+        '      if (!string.IsNullOrEmpty(buildInfoFile) && File.Exists(buildInfoFile)) {',
+        '        zip.CreateEntryFromFile(buildInfoFile, "build_info.json", CompressionLevel.Optimal);',
         '      }',
         '      foreach (string d in dirs) {',
         '        string fullDir = Path.Combine(root, d);',
@@ -77,11 +111,15 @@ try {
         zipCs
     ], { cwd: root, stdio: 'inherit' });
 
-    execFileSync(zipExe, [root, bundleZip], { cwd: root, stdio: 'inherit' });
+    execFileSync(zipExe, [root, bundleZip, buildInfoJsonPath], { cwd: root, stdio: 'inherit' });
     const zipSizeMb = (fs.statSync(bundleZip).size / (1024 * 1024)).toFixed(2);
     console.log('Bundle compactado:', zipSizeMb, 'MB');
 
-    // 3) Compila ProjecaoICM.exe com ícone oficial da ICM e bundle embutido
+    // 3) Compila ProjecaoICM.exe com ícone oficial da ICM, bundle e metadados de commit embutidos
+    const asmInfoCs = path.join(tmpDir, 'AssemblyBuildInfo.cs');
+    const infoVerStr = `${buildMeta.version}+${buildMeta.commit}+${buildMeta.commitFull}+${buildMeta.branch}`.replace(/"/g, '');
+    fs.writeFileSync(asmInfoCs, `[assembly: System.Reflection.AssemblyInformationalVersion("${infoVerStr}")]\n`, 'utf8');
+
     const outExe = path.join(root, 'ProjecaoICM.exe');
     execFileSync(csc, [
         '/nologo',
@@ -99,7 +137,8 @@ try {
         '/reference:' + path.join(fwDir, 'System.IO.Compression.dll'),
         '/reference:' + path.join(fwDir, 'System.IO.Compression.FileSystem.dll'),
         '/out:' + outExe,
-        path.join(root, 'desktop', 'ProjecaoICM.cs')
+        path.join(root, 'desktop', 'ProjecaoICM.cs'),
+        asmInfoCs
     ], { cwd: root, stdio: 'inherit' });
 
     const exeSizeMb = (fs.statSync(outExe).size / (1024 * 1024)).toFixed(2);

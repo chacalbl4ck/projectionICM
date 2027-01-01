@@ -14,6 +14,75 @@ const GITHUB_OWNER = 'chacalbl4ck';
 const GITHUB_REPO = 'projectionICMv2';
 const GITHUB_BRANCH = 'main';
 
+let cachedServerBuildInfo = null;
+function resolveGitBuildInfo(rootDir) {
+    if (cachedServerBuildInfo) return cachedServerBuildInfo;
+    let commit = '';
+    let commitFull = '';
+    let branch = 'main';
+    let source = 'local';
+
+    try {
+        const gitDir = path.join(rootDir, '.git');
+        const headPath = path.join(gitDir, 'HEAD');
+        if (fs.existsSync(headPath)) {
+            const headRaw = fs.readFileSync(headPath, 'utf8').trim();
+            if (headRaw.startsWith('ref:')) {
+                const refNorm = headRaw.slice(4).trim();
+                if (refNorm.startsWith('refs/heads/')) branch = refNorm.slice('refs/heads/'.length);
+                const refFile = path.join(gitDir, refNorm);
+                if (fs.existsSync(refFile)) {
+                    commitFull = fs.readFileSync(refFile, 'utf8').trim();
+                } else {
+                    const packed = path.join(gitDir, 'packed-refs');
+                    if (fs.existsSync(packed)) {
+                        for (const line of fs.readFileSync(packed, 'utf8').split(/\r?\n/)) {
+                            if (!line || line.startsWith('#') || line.startsWith('^')) continue;
+                            const parts = line.trim().split(/\s+/);
+                            if (parts.length >= 2 && parts[1] === refNorm) {
+                                commitFull = parts[0];
+                                break;
+                            }
+                        }
+                    }
+                }
+            } else if (/^[0-9a-f]{7,64}$/i.test(headRaw)) {
+                commitFull = headRaw;
+                branch = 'detached';
+            }
+            if (commitFull) {
+                commitFull = commitFull.toLowerCase();
+                commit = commitFull.slice(0, 7);
+                source = 'git';
+            }
+        }
+    } catch (e) {}
+
+    if (!commit) {
+        try {
+            const biPath = path.join(rootDir, 'build_info.json');
+            if (fs.existsSync(biPath)) {
+                const parsed = JSON.parse(fs.readFileSync(biPath, 'utf8'));
+                if (parsed && parsed.commit) {
+                    commit = String(parsed.commit);
+                    commitFull = String(parsed.commitFull || parsed.commit);
+                    branch = String(parsed.branch || branch);
+                    source = 'build_info.json';
+                }
+            }
+        } catch (e) {}
+    }
+
+    cachedServerBuildInfo = {
+        version: SYSTEM_VERSION,
+        commit: commit || 'local',
+        commitFull: commitFull || '',
+        branch,
+        source
+    };
+    return cachedServerBuildInfo;
+}
+
 // Token fino do GitHub armazenado criptografado (AES-256-CBC) — nunca em texto plano no código
 const EMBEDDED_TOKEN_KEY_B64 = 'koWk4lwjWvDWOWPIMjFOQkqunPUoL6dW33jX855osQA=';
 const EMBEDDED_TOKEN_IV_B64 = 'uI8x2JtIh9sUYWDpsxJDwQ==';
@@ -483,8 +552,15 @@ function createAppServer(options) {
             }
             const addrInfo = server.address();
             const port = addrInfo && addrInfo.port ? addrInfo.port : (opts.port || 3000);
+            const buildInfo = resolveGitBuildInfo(rootDir);
             return sendJson(res, 200, {
                 ok: true,
+                version: buildInfo.version,
+                commit: buildInfo.commit,
+                commitFull: buildInfo.commitFull,
+                branch: buildInfo.branch,
+                buildSource: buildInfo.source,
+                runtime: 'node',
                 port,
                 ips: obterIpsLocais(),
                 pin: accessPin,

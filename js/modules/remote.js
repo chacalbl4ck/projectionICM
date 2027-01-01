@@ -947,6 +947,10 @@
                     wifiInfo.pin = data.pin || '';
                     wifiInfo.pinEnabled = !!data.pinEnabled;
                     wifiInfo.remotesCount = data.remotesCount || 0;
+                    window.APP_SYSTEM_INFO = data;
+                    if (typeof window.atualizarBadgeSistemaInfo === 'function') {
+                        window.atualizarBadgeSistemaInfo(data);
+                    }
                     atualizarModalWifiUI();
                 }
             })
